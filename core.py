@@ -1,8 +1,12 @@
 import pandas as pd
+import numpy as np
 from sklearn.model_selection import train_test_split
 from sklearn import metrics
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import make_pipeline
+from sklearn.model_selection import cross_val_score
 def load_data(path):
     try:
         df = pd.read_csv(path)
@@ -47,16 +51,61 @@ def compare_models(x_train, x_test, y_train, y_test, *models):
         train_model(model, x_train, y_train)
         results[name] = evaluate(model, x_test, y_test)
     return results
+def make_model(classifier):
+    pipe = make_pipeline(StandardScaler(), classifier)
+    return pipe
+def cross_validate_model(model, df, target):
+    x = df.drop(columns=target)
+    y = df[target]
+    cross_val = cross_val_score(model, x, y, cv=5, scoring='accuracy')
+    val_mean = cross_val.mean()
+    val_std = cross_val.std()
+    return f"Среднее нашей кросс валидаций: {val_mean:.3f}\nСтандартное отклонение:{val_std}"
+def confusion_report(y_true, y_pred):
+    conf_matrix = metrics.confusion_matrix(y_true, y_pred)
+    tn, fp, fn, tp = conf_matrix.ravel()
+    if tp + fn == 0: recall = float("nan")
+    else: recall = tp / (tp + fn)
+
+    if tp + fp == 0: precision = float("nan")
+    else: precision = tp / (tp + fp)
+
+    if tp + tn + fp + fn == 0: accuracy = float("nan")
+    else: accuracy = (tp + tn) / (tp + tn + fp + fn)
+
+    if tn + fp == 0: specificity = float("nan")
+    else: specificity = tn / (tn + fp)
+    end_result = {
+    "matrix": [[tn, fp], [fn, tp]],
+    "recall": recall,
+    "precision": precision,
+    "accuracy": accuracy,
+    "specificity": specificity}
+    return end_result
+def to_classes(y_prob, threshold=0.5):
+    y_proba = y_prob[:, 1]
+    return (y_proba >= threshold).astype(int)
+def threshold_report(y_true, y_prob, threshold):
+    y_pred = to_classes(y_prob, threshold=threshold)
+    report = confusion_report(y_true, y_pred)
+    report.update({"threshold": threshold})
+    return report
 if __name__ == "__main__":
-    df= load_data("nov25_2026work.csv")
+    df = load_data("nov25_2026work.csv")
     x_train, x_test, y_train, y_test = split_data(df, "passed")
     knn_N1 = KNeighborsClassifier(n_neighbors= 4)
     knn_N1.fit(x_train, y_train)
     logreg = LogisticRegression()
     logreg.fit(x_train, y_train)
-    print(evaluate(knn_N1, x_test, y_test))
-    print(evaluate(logreg, x_test, y_test))
-    print(compare_models(x_train, x_test, y_train, y_test, knn_N1, logreg))
-    for w in check_data(df, "passed"):
-        print(w)
-    print(logreg.coef_, logreg.intercept_)
+    pipe = make_pipeline(StandardScaler(), LogisticRegression())
+    pipe.fit(x_train, y_train)
+    pred = pipe.predict(x_test)
+    proba = pipe.predict_proba(x_test)
+    print(evaluate(knn_N1, x_test, y_test), end="\n\n")
+    print(evaluate(logreg, x_test, y_test), end="\n\n")
+    print(compare_models(x_train, x_test, y_train, y_test, knn_N1, logreg), end="\n\n")
+    print(metrics.accuracy_score(y_test, pipe.predict(x_test)), end="\n\n")
+    print(cross_validate_model(logreg, df, "passed"), end="\n\n")
+    print(confusion_report(y_test, pred), end="\n\n")
+    print(threshold_report(y_test, proba, 0.5))
+    print(threshold_report(y_test, proba, 0.3))
