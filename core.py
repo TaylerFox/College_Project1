@@ -1,5 +1,6 @@
 import pandas as pd
 import numpy as np
+from sklearn.model_selection import GridSearchCV
 from sklearn.model_selection import train_test_split
 from sklearn import metrics
 from sklearn.neighbors import KNeighborsClassifier
@@ -7,6 +8,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.model_selection import cross_val_score
+from db import save_experiment
 def load_data(path):
     try:
         df = pd.read_csv(path)
@@ -90,9 +92,16 @@ def threshold_report(y_true, y_prob, threshold):
     report = confusion_report(y_true, y_pred)
     report.update({"threshold": threshold})
     return report
+def grid_search(model, x_train, y_train, param_grid):
+    grid = GridSearchCV(model, param_grid, cv=5, scoring='accuracy')
+    grid.fit(x_train, y_train)
+    return {"grid": grid, "best_params": grid.best_params_, "best_score": grid.best_score_}
+
 if __name__ == "__main__":
-    df = load_data("nov25_2026work.csv")
-    x_train, x_test, y_train, y_test = split_data(df, "passed")
+    url = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
+    df = load_data(url)
+    df = df[["Pclass", "Age", "SibSp", "Parch", "Fare", "Survived"]]
+    x_train, x_test, y_train, y_test = split_data(df, "Survived")
     knn_N1 = KNeighborsClassifier(n_neighbors= 4)
     knn_N1.fit(x_train, y_train)
     logreg = LogisticRegression()
@@ -101,11 +110,21 @@ if __name__ == "__main__":
     pipe.fit(x_train, y_train)
     pred = pipe.predict(x_test)
     proba = pipe.predict_proba(x_test)
+    report = confusion_report(y_test, pred)
+    metrics_dict = {k: float(v) for k, v in report.items() if k != "matrix"}
+    save_experiment("logreg", metrics_dict)
     print(evaluate(knn_N1, x_test, y_test), end="\n\n")
     print(evaluate(logreg, x_test, y_test), end="\n\n")
     print(compare_models(x_train, x_test, y_train, y_test, knn_N1, logreg), end="\n\n")
     print(metrics.accuracy_score(y_test, pipe.predict(x_test)), end="\n\n")
-    print(cross_validate_model(logreg, df, "passed"), end="\n\n")
+    print(cross_validate_model(logreg, df, "Survived"), end="\n\n")
     print(confusion_report(y_test, pred), end="\n\n")
     print(threshold_report(y_test, proba, 0.5))
     print(threshold_report(y_test, proba, 0.3))
+    param_logreg = [0.001, 0.01, 0.1, 1, 10, 100]
+    reg_param = {"logisticregression__C": param_logreg}
+    pipe_log_reg = make_pipeline(StandardScaler(),LogisticRegression())
+    result = grid_search(pipe_log_reg, x_train, y_train, reg_param)
+    print(f"настройки grid: {result["grid"]}"
+          f"\nПараметры Лучшей Модели: {result["best_params"]}"
+          f"\nТочность лучшей модели: {result["best_score"]}")
