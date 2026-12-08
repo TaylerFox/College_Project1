@@ -39,8 +39,8 @@ def save_experiment(model_name, metrics):
     conn.commit()
     cur.close()
     conn.close()
+    return exp_id
 
 
 if __name__ == "__main__":
     create_tables()
-    save_experiment("logreg", 123)

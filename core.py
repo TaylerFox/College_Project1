@@ -9,6 +9,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import make_pipeline
 from sklearn.model_selection import cross_val_score
 from db import save_experiment
+from sklearn.dummy import DummyClassifier
 def load_data(path):
     try:
         df = pd.read_csv(path)
@@ -110,9 +111,6 @@ if __name__ == "__main__":
     pipe.fit(x_train, y_train)
     pred = pipe.predict(x_test)
     proba = pipe.predict_proba(x_test)
-    report = confusion_report(y_test, pred)
-    metrics_dict = {k: float(v) for k, v in report.items() if k != "matrix"}
-    save_experiment("logreg", metrics_dict)
     print(evaluate(knn_N1, x_test, y_test), end="\n\n")
     print(evaluate(logreg, x_test, y_test), end="\n\n")
     print(compare_models(x_train, x_test, y_train, y_test, knn_N1, logreg), end="\n\n")
@@ -128,3 +126,15 @@ if __name__ == "__main__":
     print(f"настройки grid: {result["grid"]}"
           f"\nПараметры Лучшей Модели: {result["best_params"]}"
           f"\nТочность лучшей модели: {result["best_score"]}")
+    dummy_clf = DummyClassifier(strategy="most_frequent")
+    dummy_clf.fit(x_train, y_train)
+    print("Точность DummyClassifier для сравнения", metrics.accuracy_score(y_test, dummy_clf.predict(x_test)))
+    knn_pipe = make_pipeline(StandardScaler(), KNeighborsClassifier())
+    knn_pipe.fit(x_train, y_train)
+    knn_pipe_pred = knn_pipe.predict(x_test)
+    kn_pipe_report = confusion_report(y_test, knn_pipe_pred)
+    kn_pipe_metrics = {l: float(b) for l,b in kn_pipe_report.items() if l != "matrix"}
+    report = confusion_report(y_test, pred)
+    metrics_dict = {k: float(v) for k, v in report.items() if k != "matrix"}
+    save_experiment("logreg", metrics_dict)
+    save_experiment("knn", kn_pipe_metrics)
