@@ -1,7 +1,12 @@
 import psycopg2
+
 from config import DB_PARAMS
+
+
 def get_connection():
     return psycopg2.connect(**DB_PARAMS)
+
+
 def create_tables():
     conn = get_connection()
     cur = conn.cursor()
@@ -20,21 +25,22 @@ def create_tables():
     conn.commit()
     cur.close()
     conn.close()
+
+
 def save_experiment(model_name, metrics):
     if not isinstance(metrics, dict):
-            raise TypeError("Вы должны вставить словарь вторым аргументом")
+        raise TypeError("Вы должны вставить словарь вторым аргументом")
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO experiments (model_name) VALUES (%s) RETURNING id",
-        (model_name,)
+        "INSERT INTO experiments (model_name) VALUES (%s) RETURNING id", (model_name,)
     )
     exp_id = cur.fetchone()[0]
 
     for name, value in metrics.items():
         cur.execute(
             "INSERT INTO metrics (experiment_id, metric_name, value) VALUES (%s, %s, %s)",
-            (exp_id, name, float(value))
+            (exp_id, name, float(value)),
         )
     conn.commit()
     cur.close()

@@ -1,21 +1,34 @@
 import numpy as np
 import pandas as pd
-from core import threshold_report
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
-from core import check_data, grid_search, make_model, to_classes
+import pytest
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
-from core import confusion_report, split_data, load_data, train_model, evaluate, compare_models, cross_validate_model
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from core import (
+    check_data,
+    compare_models,
+    confusion_report,
+    cross_validate_model,
+    evaluate,
+    grid_search,
+    load_data,
+    make_model,
+    split_data,
+    threshold_report,
+    to_classes,
+    train_model,
+)
 from db import save_experiment
-import pytest
+
 
 def test_to_classes_threshold_05():
     y_prob = np.array([[0.7, 0.3], [0.4, 0.6]])
     result = to_classes(y_prob, threshold=0.5)
     result2 = to_classes(y_prob, threshold=0.3)
-    assert np.array_equal(result, [0,1])
-    assert np.array_equal(result2, [1,1])
+    assert np.array_equal(result, [0, 1])
+    assert np.array_equal(result2, [1, 1])
 
 
 def test_threshold_report_at_05():
@@ -24,6 +37,7 @@ def test_threshold_report_at_05():
     report = threshold_report(y_true, y_prob, threshold=0.5)
 
     import math
+
     assert report["matrix"] == [[0, 0], [1, 1]]
     assert report["accuracy"] == 0.5
     assert report["recall"] == 0.5
@@ -68,7 +82,7 @@ def test_confusion_report_simple():
 
 def test_split_data_sizes():
     df = pd.DataFrame({"a": range(10), "y": [0, 1] * 5})
-    x_train, x_test, y_train, y_test = split_data(df, "y")
+    x_train, x_test, _y_train, _y_test = split_data(df, "y")
     assert len(x_test) == 2
     assert len(x_train) == 8
 
@@ -104,8 +118,9 @@ def test_evaluate_majority_baseline():
 def test_compare_models_uses_class_name_as_key():
     x_train, y_train = [[0], [1], [2], [3]], [1, 1, 1, 0]
     x_test, y_test = [[0], [1]], [1, 0]
-    results = compare_models(x_train, x_test, y_train, y_test,
-                             DummyClassifier(strategy="most_frequent"))
+    results = compare_models(
+        x_train, x_test, y_train, y_test, DummyClassifier(strategy="most_frequent")
+    )
     assert set(results) == {"DummyClassifier"}
     assert results["DummyClassifier"] == 0.5
 

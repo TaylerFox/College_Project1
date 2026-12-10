@@ -19,10 +19,26 @@ import joblib
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter
 from PyQt5.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame,
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMainWindow,
-    QMessageBox, QPlainTextEdit, QPushButton, QShortcut, QSlider, QTabWidget,
-    QVBoxLayout, QWidget,
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QShortcut,
+    QSlider,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
 )
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
@@ -36,7 +52,9 @@ from sklearn.tree import DecisionTreeClassifier
 from core import check_data, grid_search, load_data, split_data, threshold_report
 from db import save_experiment
 
-TITANIC_URL = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
+TITANIC_URL = (
+    "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
+)
 
 # Список моделей для вкладки «Без кода».
 # Каждая строка: (заголовок, подпись, имя для БД, как создать модель, сетка для GridSearchCV).
@@ -44,22 +62,38 @@ TITANIC_URL = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data
 # по имени класса маленькими буквами, например "logisticregression".
 # lambda нужна, чтобы при каждом обучении создавать НОВУЮ модель, а не переиспользовать старую.
 MODELS = [
-    ("Простой", "логистическая регрессия", "logreg",
-     lambda: LogisticRegression(),
-     {"logisticregression__C": [0.001, 0.01, 0.1, 1, 10, 100]}),
-    ("По соседям", "KNN", "knn",
-     lambda: KNeighborsClassifier(),
-     {"kneighborsclassifier__n_neighbors": [3, 5, 7, 9]}),
-    ("Дерево решений", "вопросы «да / нет»", "tree",
-     lambda: DecisionTreeClassifier(random_state=4),
-     {"decisiontreeclassifier__max_depth": [2, 3, 5, None]}),
-    ("Случайный лес", "много деревьев", "forest",
-     lambda: RandomForestClassifier(random_state=4),
-     {"randomforestclassifier__n_estimators": [50, 100]}),
+    (
+        "Простой",
+        "логистическая регрессия",
+        "logreg",
+        lambda: LogisticRegression(),
+        {"logisticregression__C": [0.001, 0.01, 0.1, 1, 10, 100]},
+    ),
+    (
+        "По соседям",
+        "KNN",
+        "knn",
+        lambda: KNeighborsClassifier(),
+        {"kneighborsclassifier__n_neighbors": [3, 5, 7, 9]},
+    ),
+    (
+        "Дерево решений",
+        "вопросы «да / нет»",
+        "tree",
+        lambda: DecisionTreeClassifier(random_state=4),
+        {"decisiontreeclassifier__max_depth": [2, 3, 5, None]},
+    ),
+    (
+        "Случайный лес",
+        "много деревьев",
+        "forest",
+        lambda: RandomForestClassifier(random_state=4),
+        {"randomforestclassifier__n_estimators": [50, 100]},
+    ),
 ]
 
 # Готовый пример для вкладки «С кодом»
-CODE_TEMPLATE = '''from core import load_data, split_data, grid_search, threshold_report
+CODE_TEMPLATE = """from core import load_data, split_data, grid_search, threshold_report
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
@@ -76,7 +110,7 @@ print("Лучшие параметры:", result["best_params"], "CV:", round(re
 
 y_prob = result["grid"].predict_proba(x_test)
 print(threshold_report(y_test, y_prob, threshold=0.5))
-'''
+"""
 
 # Стили, как CSS. objectName (#имя) позволяет красить отдельные виджеты.
 STYLE = """
@@ -106,7 +140,7 @@ class DotsWidget(QWidget):
     """Рисует квадратики: зелёный - модель угадала, оранжевый - ошиблась."""
 
     SIZE = 18  # сторона квадратика в пикселях
-    GAP = 4    # расстояние между квадратиками
+    GAP = 4  # расстояние между квадратиками
 
     def __init__(self):
         super().__init__()
@@ -138,16 +172,18 @@ class NoCodeTab(QWidget):
     def __init__(self, show_status):
         super().__init__()
         self.setObjectName("page")
-        self.setAttribute(Qt.WA_StyledBackground, True)  # без этого фон из STYLE не рисуется
+        self.setAttribute(
+            Qt.WA_StyledBackground, True
+        )  # без этого фон из STYLE не рисуется
         self.show_status = show_status  # функция строки статуса главного окна
 
-        self.df = None            # загруженная таблица (только числовые столбцы)
-        self.last_model = None    # последняя обученная модель
+        self.df = None  # загруженная таблица (только числовые столбцы)
+        self.last_model = None  # последняя обученная модель
         self.last_metrics = None  # её метрики для БД
-        self.last_name = None     # её имя для БД
+        self.last_name = None  # её имя для БД
 
         layout = QHBoxLayout(self)
-        layout.addLayout(self.build_left(), 2)    # 2 и 3 - доли ширины
+        layout.addLayout(self.build_left(), 2)  # 2 и 3 - доли ширины
         layout.addWidget(self.build_right(), 3)
 
     # ---------- левая колонка: три шага и кнопка «Обучить» ----------
@@ -178,13 +214,15 @@ class NoCodeTab(QWidget):
         step3 = QGroupBox("3. Выберите способ")
         box3 = QVBoxLayout(step3)
         grid = QGridLayout()
-        self.model_group = QButtonGroup(self)  # группа: выбрать можно только одну кнопку
+        self.model_group = QButtonGroup(
+            self
+        )  # группа: выбрать можно только одну кнопку
         for i, (title, subtitle, *_rest) in enumerate(MODELS):
             btn = QPushButton(f"{title}\n{subtitle}")
-            btn.setCheckable(True)          # кнопка остаётся нажатой
+            btn.setCheckable(True)  # кнопка остаётся нажатой
             btn.setMinimumHeight(52)
             self.model_group.addButton(btn, i)  # i - номер модели в списке MODELS
-            grid.addWidget(btn, i // 2, i % 2)   # сетка 2×2
+            grid.addWidget(btn, i // 2, i % 2)  # сетка 2×2
         self.model_group.button(0).setChecked(True)
         box3.addLayout(grid)
 
@@ -250,7 +288,7 @@ class NoCodeTab(QWidget):
         self.save_btn.clicked.connect(self.save_to_db)
         self.export_btn = QPushButton("Скачать модель (.joblib)")
         self.export_btn.clicked.connect(self.export_model)
-        self.save_btn.setEnabled(False)   # пока нет модели, кнопки выключены
+        self.save_btn.setEnabled(False)  # пока нет модели, кнопки выключены
         self.export_btn.setEnabled(False)
         actions.addWidget(self.save_btn)
         actions.addWidget(self.export_btn)
@@ -291,14 +329,20 @@ class NoCodeTab(QWidget):
         numeric = df.select_dtypes(include="number")  # модели понимают только числа
         # Столбец, где все значения разные (например, PassengerId), - это номер строки,
         # а не признак. Он только мешает модели, поэтому убираем такие столбцы.
-        id_columns = [col for col in numeric.columns if numeric[col].nunique() == len(numeric)]
+        id_columns = [
+            col for col in numeric.columns if numeric[col].nunique() == len(numeric)
+        ]
         numeric = numeric.drop(columns=id_columns)
         if numeric.shape[1] < 2:
-            QMessageBox.warning(self, "Мало данных", "Нужно хотя бы два числовых столбца.")
+            QMessageBox.warning(
+                self, "Мало данных", "Нужно хотя бы два числовых столбца."
+            )
             return
 
         self.df = numeric
-        self.file_label.setText(f"{name} · {len(numeric)} строк · {numeric.shape[1]} числовых столбцов")
+        self.file_label.setText(
+            f"{name} · {len(numeric)} строк · {numeric.shape[1]} числовых столбцов"
+        )
         self.target_box.clear()
         self.target_box.addItems(list(numeric.columns))
         if "Survived" in numeric.columns:
@@ -316,11 +360,15 @@ class NoCodeTab(QWidget):
     # ---------- обучение ----------
     def train(self):
         if self.df is None:
-            QMessageBox.information(self, "Нет данных", "Сначала загрузите таблицу (шаг 1).")
+            QMessageBox.information(
+                self, "Нет данных", "Сначала загрузите таблицу (шаг 1)."
+            )
             return
 
         target = self.target_box.currentText()
-        title, subtitle, name, make_model, param_grid = MODELS[self.model_group.checkedId()]
+        title, _subtitle, name, make_model, param_grid = MODELS[
+            self.model_group.checkedId()
+        ]
         threshold = self.slider.value() / 100
 
         try:
@@ -346,7 +394,9 @@ class NoCodeTab(QWidget):
         except Exception as err:
             # Любая ошибка (неподходящий столбец, опечатка в core.py…) показывается окном,
             # а приложение не закрывается
-            QMessageBox.critical(self, "Ошибка обучения", f"{type(err).__name__}: {err}")
+            QMessageBox.critical(
+                self, "Ошибка обучения", f"{type(err).__name__}: {err}"
+            )
             return
 
         self.last_model = model
@@ -365,7 +415,8 @@ class NoCodeTab(QWidget):
         # QLabel понимает простой HTML, поэтому квадратики в подписи можно покрасить
         self.legend.setText(
             f'<span style="color:#4ADE80">■</span> угадала ({correct}) &nbsp;&nbsp; '
-            f'<span style="color:#C2410C">■</span> ошиблась ({total - correct})')
+            f'<span style="color:#C2410C">■</span> ошиблась ({total - correct})'
+        )
         self.found_label.setText(f"Нашла класс 1:\n{int(tp)} из {int(tp + fn)}")
         self.recognized_label.setText(f"Узнала класс 0:\n{int(tn)} из {int(tn + fp)}")
 
@@ -373,15 +424,23 @@ class NoCodeTab(QWidget):
         if accuracy <= baseline:
             self.verdict.setText(
                 f"Это не лучше простого угадывания (baseline {baseline:.3f}). "
-                "Попробуйте другой способ или поменяйте уверенность.")
-            self.verdict.setStyleSheet("background:#2A2108; color:#FDE68A; border-radius:8px; padding:10px;")
+                "Попробуйте другой способ или поменяйте уверенность."
+            )
+            self.verdict.setStyleSheet(
+                "background:#2A2108; color:#FDE68A; border-radius:8px; padding:10px;"
+            )
         else:
-            self.verdict.setText(f"Лучше простого угадывания на {accuracy - baseline:.3f}.")
-            self.verdict.setStyleSheet("background:#0F2A1A; color:#A7F3C0; border-radius:8px; padding:10px;")
+            self.verdict.setText(
+                f"Лучше простого угадывания на {accuracy - baseline:.3f}."
+            )
+            self.verdict.setStyleSheet(
+                "background:#0F2A1A; color:#A7F3C0; border-radius:8px; padding:10px;"
+            )
 
         self.metrics_label.setText(
             f"Для любопытных: accuracy {report['accuracy']:.3f} · recall {report['recall']:.3f} · "
-            f"precision {report['precision']:.3f} · specificity {report['specificity']:.3f}")
+            f"precision {report['precision']:.3f} · specificity {report['specificity']:.3f}"
+        )
         self.save_btn.setEnabled(True)
         self.export_btn.setEnabled(True)
 
@@ -395,8 +454,9 @@ class NoCodeTab(QWidget):
         self.show_status(f"Сохранено в БД: эксперимент #{exp_id}")
 
     def export_model(self):
-        path, _ = QFileDialog.getSaveFileName(self, "Сохранить модель",
-                                              f"{self.last_name}.joblib", "Joblib (*.joblib)")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить модель", f"{self.last_name}.joblib", "Joblib (*.joblib)"
+        )
         if path:
             joblib.dump(self.last_model, path)
             self.show_status(f"Модель сохранена: {path}")
@@ -484,7 +544,11 @@ class CodeTab(QWidget):
         self.variables.clear()
         for name, value in self.namespace.items():
             # пропускаем служебные имена, импортированные модули, функции и классы
-            if name.startswith("_") or isinstance(value, types.ModuleType) or callable(value):
+            if (
+                name.startswith("_")
+                or isinstance(value, types.ModuleType)
+                or callable(value)
+            ):
                 continue
             if hasattr(value, "shape"):  # у DataFrame и массивов NumPy есть размер
                 info = f"{type(value).__name__} {value.shape}"
@@ -499,7 +563,9 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("ML Studio")
         self.resize(1200, 800)
 
-        status = self.statusBar().showMessage  # передаём вкладкам функцию, а не вызываем её
+        status = (
+            self.statusBar().showMessage
+        )  # передаём вкладкам функцию, а не вызываем её
         tabs = QTabWidget()
         tabs.addTab(NoCodeTab(status), "Без кода")
         tabs.addTab(CodeTab(status), "С кодом")
