@@ -1,4 +1,4 @@
-import pandas as pdd
+import pandas as pd
 from sklearn import metrics
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
@@ -12,11 +12,29 @@ from db import save_experiment
 
 def load_data(path):
     try:
-        df = pdd.read_csv(path)
+        df = pd.read_csv(path)
         df = df.dropna()
         return df
     except FileNotFoundError as err:
-        print(f"Ваш файл не был найден!\nвот детали: {err}")
+        raise FileNotFoundError(f"Файл не найден: {path}\nВот детали: {err}")
+
+    except pd.errors.EmptyDataError as err:
+        raise pd.errors.EmptyDataError(f"Ваш файл пустой!: {path}\nВот детали: {err}")
+
+    except pd.errors.ParserError as err:
+        raise pd.errors.ParserError(f"Ваш файл испорчен! "
+                                    f"(К примеру строки с разным количеством столбцов): {path}"
+                                    f"\nВот детали: {err}")
+
+    except UnicodeDecodeError as err:
+        raise ValueError(f"Кодировка файла не совпадает с той, что ожидает программа: {path}\nВот детали: {err}")
+
+    except PermissionError as err:
+        raise PermissionError(f"нет прав на чтение файла!: {path}"
+                                 f"\nВот детали: {err}")
+
+    except ValueError as err:
+        raise ValueError(f"Данные есть но они не подходят!: {path}\nВот детали: {err}")
 
 
 def check_data(df, target):
@@ -41,22 +59,37 @@ def check_data(df, target):
 
 
 def split_data(df, target, test_size=0.2, random_state=4):
-    x = df.drop(columns=target)
-    y = df[target]
-    x_train, x_test, y_train, y_test = train_test_split(
-        x, y, test_size=test_size, random_state=random_state, stratify=y
-    )
-    return x_train, x_test, y_train, y_test
+    try:
+        x = df.drop(columns=target)
+        y = df[target]
+        x_train, x_test, y_train, y_test = train_test_split(
+            x, y, test_size=test_size, random_state=random_state, stratify=y
+        )
+        return x_train, x_test, y_train, y_test
+
+    except KeyError as err:
+        raise KeyError(f"нет столбца {target}\nВот детали: {err}")
+
+    except ValueError as err:
+        raise ValueError(f"слишком мало примеров в классе для stratify\nВот детали: {err}")
 
 
-def train_model(model, X_train, y_train):
-    model.fit(X_train, y_train)
-    return model
+def train_model(model, x_train, y_train):
+    try:
+        model.fit(x_train, y_train)
+        return model
+
+    except ValueError as err:
+        raise ValueError(f"Произошла ошибка при тренировке модели!\nВот детали: {err}")
 
 
-def evaluate(model, X_test, y_test):
-    y_pred = model.predict(X_test)
-    return metrics.accuracy_score(y_test, y_pred)
+def evaluate(model, x_test, y_test):
+    try:
+        y_pred = model.predict(x_test)
+        return metrics.accuracy_score(y_test, y_pred)
+
+    except ValueError as err:
+        raise ValueError(f"Произошла ошибка при расчете результатов модели!\nВот детали: {err}")
 
 
 def compare_models(x_train, x_test, y_train, y_test, *models):
@@ -74,12 +107,19 @@ def make_model(classifier):
 
 
 def cross_validate_model(model, df, target):
-    x = df.drop(columns=target)
-    y = df[target]
-    cross_val = cross_val_score(model, x, y, cv=5, scoring="accuracy")
-    val_mean = cross_val.mean()
-    val_std = cross_val.std()
-    return f"Среднее нашей кросс валидаций: {val_mean:.3f}\nСтандартное отклонение:{val_std}"
+    try:
+        x = df.drop(columns=target)
+        y = df[target]
+        cv_scores = cross_val_score(model, x, y, cv=5, scoring="accuracy")
+        cv_mean = cv_scores.mean()
+        cv_std = cv_scores.std()
+        return f"Среднее нашей кросс валидаций: {cv_mean:.3f}\nСтандартное отклонение:{cv_std:.3f}"
+
+    except KeyError as err:
+        raise KeyError(f"Нет столбца: {target}\nВот детали: {err}")
+
+    except ValueError as err:
+        raise ValueError(f"Мало строк для кросс валидаций!\nВот детали: {err}")
 
 
 def confusion_report(y_true, y_pred):
@@ -104,19 +144,26 @@ def confusion_report(y_true, y_pred):
         specificity = float("nan")
     else:
         specificity = tn / (tn + fp)
-    end_result = {
+    report = {
         "matrix": [[tn, fp], [fn, tp]],
         "recall": recall,
         "precision": precision,
         "accuracy": accuracy,
         "specificity": specificity,
     }
-    return end_result
+    return report
 
 
-def to_classes(y_prob, threshold=0.5):
-    y_proba = y_prob[:, 1]
-    return (y_proba >= threshold).astype(int)
+def to_classes(positive_proba, threshold=0.5):
+    try:
+        y_proba = positive_proba[:, 1]
+        return (y_proba >= threshold).astype(int)
+
+    except IndexError as err:
+        raise IndexError(f"массив из одного столбца!\nВот детали: {err}")
+
+    except TypeError as err:
+        raise TypeError(f"передан обычный список а не numpy array!\nВот детали: {err}")
 
 
 def threshold_report(y_true, y_prob, threshold):
@@ -127,13 +174,17 @@ def threshold_report(y_true, y_prob, threshold):
 
 
 def grid_search(model, x_train, y_train, param_grid):
-    grid = GridSearchCV(model, param_grid, cv=5, scoring="accuracy")
-    grid.fit(x_train, y_train)
-    return {
-        "grid": grid,
-        "best_params": grid.best_params_,
-        "best_score": grid.best_score_,
-    }
+    try:
+        grid = GridSearchCV(model, param_grid, cv=5, scoring="accuracy")
+        grid.fit(x_train, y_train)
+        return {
+            "grid": grid,
+            "best_params": grid.best_params_,
+            "best_score": grid.best_score_,
+        }
+
+    except ValueError as err:
+        raise ValueError(f"Произошла ошибка при поиске параметров!\nВот детали: {err}")
 
 
 if __name__ == "__main__":
@@ -143,26 +194,26 @@ if __name__ == "__main__":
     df = load_data(url)
     df = df[["Pclass", "Age", "SibSp", "Parch", "Fare", "Survived"]]
     x_train, x_test, y_train, y_test = split_data(df, "Survived")
-    knn_N1 = KNeighborsClassifier(n_neighbors=4)
-    knn_N1.fit(x_train, y_train)
+    knn_model = KNeighborsClassifier(n_neighbors=4)
+    knn_model.fit(x_train, y_train)
     logreg = LogisticRegression()
     logreg.fit(x_train, y_train)
     pipe = make_pipeline(StandardScaler(), LogisticRegression())
     pipe.fit(x_train, y_train)
-    pred = pipe.predict(x_test)
-    proba = pipe.predict_proba(x_test)
-    print(evaluate(knn_N1, x_test, y_test), end="\n\n")
+    pipe_pred = pipe.predict(x_test)
+    pipe_proba = pipe.predict_proba(x_test)
+    print(evaluate(knn_model, x_test, y_test), end="\n\n")
     print(evaluate(logreg, x_test, y_test), end="\n\n")
-    print(compare_models(x_train, x_test, y_train, y_test, knn_N1, logreg), end="\n\n")
+    print(compare_models(x_train, x_test, y_train, y_test, knn_model, logreg), end="\n\n")
     print(metrics.accuracy_score(y_test, pipe.predict(x_test)), end="\n\n")
     print(cross_validate_model(logreg, df, "Survived"), end="\n\n")
-    print(confusion_report(y_test, pred), end="\n\n")
-    print(threshold_report(y_test, proba, 0.5))
-    print(threshold_report(y_test, proba, 0.3))
-    param_logreg = [0.001, 0.01, 0.1, 1, 10, 100]
-    reg_param = {"logisticregression__C": param_logreg}
-    pipe_log_reg = make_pipeline(StandardScaler(), LogisticRegression())
-    result = grid_search(pipe_log_reg, x_train, y_train, reg_param)
+    print(confusion_report(y_test, pipe_pred), end="\n\n")
+    print(threshold_report(y_test, pipe_proba, 0.5))
+    print(threshold_report(y_test, pipe_proba, 0.3))
+    c_values = [0.001, 0.01, 0.1, 1, 10, 100]
+    param_grid = {"logisticregression__C": c_values}
+    grid_pipe = make_pipeline(StandardScaler(), LogisticRegression())
+    result = grid_search(grid_pipe, x_train, y_train, param_grid)
     print(
         f"настройки grid: {result['grid']}"
         f"\nПараметры Лучшей Модели: {result['best_params']}"
@@ -177,9 +228,9 @@ if __name__ == "__main__":
     knn_pipe = make_pipeline(StandardScaler(), KNeighborsClassifier())
     knn_pipe.fit(x_train, y_train)
     knn_pipe_pred = knn_pipe.predict(x_test)
-    kn_pipe_report = confusion_report(y_test, knn_pipe_pred)
-    kn_pipe_metrics = {l: float(b) for l, b in kn_pipe_report.items() if l != "matrix"}
-    report = confusion_report(y_test, pred)
-    metrics_dict = {k: float(v) for k, v in report.items() if k != "matrix"}
+    knn_pipe_report = confusion_report(y_test, knn_pipe_pred)
+    knn_pipe_metrics = {label: float(value) for label, value in knn_pipe_report.items() if label != "matrix"}
+    report = confusion_report(y_test, pipe_pred)
+    metrics_dict = {label: float(value) for label, value in report.items() if label != "matrix"}
     save_experiment("logreg", metrics_dict)
-    save_experiment("knn", kn_pipe_metrics)
+    save_experiment("knn", knn_pipe_metrics)
