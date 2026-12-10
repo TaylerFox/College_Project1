@@ -1,14 +1,13 @@
 import numpy as np
 import pandas as pd
+import psycopg2
 import pytest
 from sklearn.dummy import DummyClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-import psycopg2
+
 import db
-
-
 from core import (
     check_data,
     compare_models,

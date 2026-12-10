@@ -527,7 +527,7 @@ class CodeTab(QWidget):
             with contextlib.redirect_stdout(buffer):
                 # exec выполняет любой код, поэтому вкладку стоит давать только своим
                 exec(code, self.namespace)
-        except Exception:
+        except ruff check --fix --show-fixesException:
             error = traceback.format_exc()  # полный текст ошибки с номером строки
 
         output = buffer.getvalue().rstrip()
