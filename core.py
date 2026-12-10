@@ -1,4 +1,4 @@
-import pandas as pd
+import pandas as pdd
 import numpy as np
 from sklearn.model_selection import GridSearchCV
 from sklearn.model_selection import train_test_split
@@ -12,7 +12,7 @@ from db import save_experiment
 from sklearn.dummy import DummyClassifier
 def load_data(path):
     try:
-        df = pd.read_csv(path)
+        df = pdd.read_csv(path)
         df = df.dropna()
         return df
     except FileNotFoundError as err:
