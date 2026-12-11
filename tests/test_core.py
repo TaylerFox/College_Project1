@@ -7,8 +7,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-import db
-from core import (
+from database import db
+from logic.core import (
     check_data,
     compare_models,
     confusion_report,
@@ -22,7 +22,7 @@ from core import (
     to_classes,
     train_model,
 )
-from db import save_experiment
+from database.db import save_experiment
 
 
 def tests_to_classes_threshold_05():

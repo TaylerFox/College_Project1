@@ -1,0 +1,8 @@
+pandas
+numpy
+scikit-learn
+joblib
+psycopg2-binary
+PyQt5
+pytest
+ruff

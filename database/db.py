@@ -68,5 +68,49 @@ def save_experiment(model_name, metrics):
         conn.close()
 
 
+def load_experiments():
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """SELECT e.id, e.model_name, e.created_at, m.metric_name, m.value
+               FROM experiments e
+               LEFT JOIN metrics m ON m.experiment_id = e.id
+               ORDER BY e.id DESC"""
+        )
+        rows = cur.fetchall()
+    finally:
+        cur.close()
+        conn.close()
+
+    experiments = {}
+    for exp_id, model_name, created_at, metric_name, value in rows:
+        if exp_id not in experiments:
+            experiments[exp_id] = {
+                "id": exp_id,
+                "model_name": model_name,
+                "created_at": created_at,
+                "metrics": {},
+            }
+        if metric_name is not None:
+            experiments[exp_id]["metrics"][metric_name] = value
+    return list(experiments.values())
+
+
+def delete_experiment(exp_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM metrics WHERE experiment_id = %s", (exp_id,))
+        cur.execute("DELETE FROM experiments WHERE id = %s", (exp_id,))
+        conn.commit()
+    except psycopg2.Error:
+        conn.rollback()
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
 if __name__ == "__main__":
     create_tables()
