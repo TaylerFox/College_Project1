@@ -8,6 +8,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from database import db
+from database.db import save_experiment
 from logic.core import (
     check_data,
     compare_models,
@@ -22,7 +23,6 @@ from logic.core import (
     to_classes,
     train_model,
 )
-from database.db import save_experiment
 
 
 def tests_to_classes_threshold_05():

@@ -26,12 +26,9 @@ import urllib.error
 import urllib.request
 from collections import Counter
 
-import config
 import joblib
 import pandas as pd
 import psycopg2
-from logic.core import check_data, grid_search, load_data, split_data, threshold_report
-from database.db import delete_experiment, load_experiments, save_experiment
 from PyQt5.QtCore import (
     QEasingCurve,
     QPoint,
@@ -80,6 +77,10 @@ from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
+
+import config
+from database.db import delete_experiment, load_experiments, save_experiment
+from logic.core import check_data, grid_search, load_data, split_data, threshold_report
 
 TITANIC_URL = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
 
