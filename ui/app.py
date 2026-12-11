@@ -1732,10 +1732,3 @@ class MainWindow(QMainWindow):
         self.animation.finished.disconnect(self.hide_ai_panel)
         self.ai_panel.hide()
 
-
-if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    app.setStyleSheet(STYLE)
-    window = MainWindow()
-    window.show()
-    sys.exit(app.exec_())

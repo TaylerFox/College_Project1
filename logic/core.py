@@ -1,13 +1,8 @@
 import pandas as pd
 from sklearn import metrics
-from sklearn.dummy import DummyClassifier
-from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
-from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
-
-from database.db import save_experiment
 
 
 def load_data(path):
@@ -185,52 +180,3 @@ def grid_search(model, x_train, y_train, param_grid):
 
     except ValueError as err:
         raise ValueError(f"Произошла ошибка при поиске параметров!\nВот детали: {err}")
-
-
-if __name__ == "__main__":
-    url = (
-        "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
-    )
-    df = load_data(url)
-    df = df[["Pclass", "Age", "SibSp", "Parch", "Fare", "Survived"]]
-    x_train, x_test, y_train, y_test = split_data(df, "Survived")
-    knn_model = KNeighborsClassifier(n_neighbors=4)
-    knn_model.fit(x_train, y_train)
-    logreg = LogisticRegression()
-    logreg.fit(x_train, y_train)
-    pipe = make_pipeline(StandardScaler(), LogisticRegression())
-    pipe.fit(x_train, y_train)
-    pipe_pred = pipe.predict(x_test)
-    pipe_proba = pipe.predict_proba(x_test)
-    print(evaluate(knn_model, x_test, y_test), end="\n\n")
-    print(evaluate(logreg, x_test, y_test), end="\n\n")
-    print(compare_models(x_train, x_test, y_train, y_test, knn_model, logreg), end="\n\n")
-    print(metrics.accuracy_score(y_test, pipe.predict(x_test)), end="\n\n")
-    print(cross_validate_model(logreg, df, "Survived"), end="\n\n")
-    print(confusion_report(y_test, pipe_pred), end="\n\n")
-    print(threshold_report(y_test, pipe_proba, 0.5))
-    print(threshold_report(y_test, pipe_proba, 0.3))
-    c_values = [0.001, 0.01, 0.1, 1, 10, 100]
-    param_grid = {"logisticregression__C": c_values}
-    grid_pipe = make_pipeline(StandardScaler(), LogisticRegression())
-    result = grid_search(grid_pipe, x_train, y_train, param_grid)
-    print(
-        f"настройки grid: {result['grid']}"
-        f"\nПараметры Лучшей Модели: {result['best_params']}"
-        f"\nТочность лучшей модели: {result['best_score']}"
-    )
-    dummy_clf = DummyClassifier(strategy="most_frequent")
-    dummy_clf.fit(x_train, y_train)
-    print(
-        "Точность DummyClassifier для сравнения",
-        metrics.accuracy_score(y_test, dummy_clf.predict(x_test)),
-    )
-    knn_pipe = make_pipeline(StandardScaler(), KNeighborsClassifier())
-    knn_pipe.fit(x_train, y_train)
-    knn_pipe_pred = knn_pipe.predict(x_test)
-    knn_pipe_report = confusion_report(y_test, knn_pipe_pred)
-    knn_pipe_metrics = {label: float(value) for label, value in knn_pipe_report.items() if label != "matrix"}
-    report = confusion_report(y_test, pipe_pred)
-    metrics_dict = {label: float(value) for label, value in report.items() if label != "matrix"}
-    save_experiment("logreg", metrics_dict)
-    save_experiment("knn", knn_pipe_metrics)
