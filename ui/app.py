@@ -2,10 +2,12 @@
 ML Studio: интерфейс проекта на PyQt5.
 
 Разделы в меню слева:
-  1. «Обучение»              - три режима: «Без кода», «С кодом», «Готовые модели».
-  2. «История и сравнение»   - сохранённые запуски из PostgreSQL; отмеченные можно сравнить.
-  3. «Документация»          - справка по моделям и метрикам.
-  4. «Настройки»             - значения по умолчанию, статус базы и ИИ.
+  1. «Данные»                - таблица до обучения: колонки, пропуски, баланс классов.
+  2. «Обучение»              - три режима: «Без кода», «С кодом», «Готовые модели»;
+                               автопоиск лучшего способа и прогноз на своём примере.
+  3. «История и сравнение»   - сохранённые запуски из PostgreSQL; отмеченные можно сравнить.
+  4. «Документация»          - справка по моделям и метрикам.
+  5. «Настройки»             - значения по умолчанию, статус базы и ИИ.
 Справа у края окна - кнопка «Спросить ИИ», она открывает выезжающую панель.
 
 Слой интерфейса: использует logic.core и database.db, а они о нём не знают.
@@ -38,9 +40,11 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter, QPolygon, QRegion
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -77,9 +81,11 @@ import config
 from database.db import delete_experiment, load_experiments, save_experiment
 from logic.core import (
     check_data,
+    find_best_model,
     grid_search,
     load_data,
     make_binary_target,
+    predict_one,
     split_data,
     threshold_report,
 )
@@ -131,6 +137,27 @@ MODELS = [
 ]
 # Имя в БД -> понятное название (для Истории и Сравнения)
 MODEL_TITLES = {name: title for title, _sub, name, *_rest in MODELS}
+# Имя в БД -> вся строка из MODELS (нужно, когда способ выбрал автопоиск)
+MODEL_BY_NAME = {entry[2]: entry for entry in MODELS}
+AUTO_TEXT = "Найти лучший автоматически"
+MIN_CLASS_ROWS = 10  # значение реже этого не предлагаем как «1»: в тест попадёт 1–2 строки
+MIN_TEST_EXAMPLES = 5  # если в тесте меньше примеров класса - результат ненадёжен
+
+
+def plural(count, one, few, many):
+    """plural(1, "строка", "строки", "строк") -> "1 строка"; 3 -> "3 строки"; 5 -> "5 строк"."""
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} {one}"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return f"{count} {few}"
+    return f"{count} {many}"
+
+
+def short_params(params):
+    """{"randomforestclassifier__n_estimators": 100} -> "n_estimators = 100"."""
+    if not params:
+        return "по умолчанию"
+    return ", ".join(f"{key.split('__')[-1]} = {value}" for key, value in params.items())
 
 # Метрики, которые показываем в Истории и Сравнении: (ключ в БД, название, пояснение)
 METRIC_ROWS = [
@@ -168,7 +195,8 @@ DOCS = {
 <p>Приложение учит модель угадывать ответ «да / нет» по таблице. Пример - Титаник:
 выжил пассажир или нет.</p>
 <ul>
-<li><b>Обучение</b> - загрузить таблицу, выбрать способ и посмотреть результат.</li>
+<li><b>Данные</b> - посмотреть таблицу до обучения: колонки, пропуски, баланс классов.</li>
+<li><b>Обучение</b> - выбрать способ (или «Найти лучший автоматически») и посмотреть результат.</li>
 <li><b>История и сравнение</b> - сохранённые запуски из PostgreSQL; отмеченные можно сравнить.</li>
 <li><b>Настройки</b> - значения по умолчанию, статус базы и ИИ.</li>
 </ul>
@@ -297,6 +325,10 @@ QStatusBar { background: #0B0F14; color: #9AA5B4; }
 QSlider::groove:horizontal { height: 4px; background: #364152; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #F97316; border-radius: 2px; }
 QSlider::handle:horizontal { background: #F97316; width: 16px; margin: -6px 0; border-radius: 8px; }
+/* Выпадающий список у QComboBox: без этого Qt рисует его белым, а текст у нас светлый */
+QComboBox QAbstractItemView { background: #0B0F14; color: #E6EAF0; border: 1px solid #364152;
+    outline: 0; padding: 4px; selection-background-color: #F97316; selection-color: #1A0E04; }
+QComboBox QAbstractItemView::item { min-height: 30px; padding: 0 8px; }
 QFrame#sidebar { background: #0B0F14; border-right: 1px solid #232B36; }
 QPushButton#navbtn { background: transparent; border: 0; border-radius: 8px; color: #C3CBD6;
     text-align: left; padding: 10px 12px; }
@@ -463,6 +495,10 @@ class NoCodeTab(QWidget):
         self.last_model = None    # последняя обученная модель
         self.last_metrics = None  # её метрики для БД
         self.last_name = None     # её имя для БД
+        self.auto_results = []    # результаты автопоиска: все 4 способа
+        self.table_name = ""
+        self.on_data_changed = None  # главное окно подставит сюда функцию раздела «Данные»
+        self.feature_values = None  # обучающие признаки - для прогноза на своём примере
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -520,8 +556,10 @@ class NoCodeTab(QWidget):
 
         # 3. Способ: выпадающий список вместо четырёх кнопок
         self.model_box = QComboBox()
+        self.model_box.addItem(AUTO_TEXT)  # индекс 0, поэтому способ из MODELS = индекс - 1
         for title, subtitle, *_rest in MODELS:
             self.model_box.addItem(f"{title} ({subtitle})")
+        self.model_box.setCurrentIndex(1)  # по умолчанию «Простой»
 
         # Кнопка «Настройки» показывает и прячет панель с галочками и ползунком
         self.settings_btn = QPushButton("Настройки")
@@ -600,6 +638,22 @@ class NoCodeTab(QWidget):
         self.verdict.setWordWrap(True)
         self.verdict.hide()
 
+        # Рейтинг способов - виден только после «Найти лучший автоматически»
+        self.board = QTableWidget(0, 5)
+        self.board.setHorizontalHeaderLabels(["Место", "Способ", "Лучшие настройки", "Оценка CV", "На тесте"])
+        self.board.verticalHeader().hide()
+        self.board.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.board.setSelectionMode(QAbstractItemView.NoSelection)
+        self.board.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.board.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.board.setFixedHeight(190)
+        self.board_note = QLabel("Каждый способ подобран через GridSearchCV, лучший выбран по оценке "
+                                 "кросс-валидации (CV). Тест в выборе не участвует - он честная проверка.")
+        self.board_note.setObjectName("hint")
+        self.board_note.setWordWrap(True)
+        self.board.hide()
+        self.board_note.hide()
+
         # «Подробнее» раскрывает карточки и метрики - для тех, кому интересно
         self.details_btn = QPushButton("Подробнее о результате ▸")
         self.details_btn.setObjectName("toggle")
@@ -630,17 +684,26 @@ class NoCodeTab(QWidget):
         self.save_btn.clicked.connect(self.save_to_db)
         self.export_btn = QPushButton("Скачать модель")
         self.export_btn.clicked.connect(self.export_model)
+        self.save_all_btn = QPushButton("Сохранить все 4")
+        self.save_all_btn.clicked.connect(self.save_all_to_db)
+        self.save_all_btn.hide()
+        self.predict_btn = QPushButton("Попробовать на своём примере")
+        self.predict_btn.clicked.connect(self.open_predict)
         self.code_btn = QPushButton("Показать код →")
         self.code_btn.setObjectName("link")
         self.code_btn.clicked.connect(self.show_code)
-        for btn in (self.save_btn, self.export_btn, self.code_btn):
+        for btn in (self.save_btn, self.export_btn, self.predict_btn, self.code_btn):
             btn.setEnabled(False)  # пока нет модели, кнопки выключены
         actions.addWidget(self.save_btn)
+        actions.addWidget(self.save_all_btn)
         actions.addWidget(self.export_btn)
+        actions.addWidget(self.predict_btn)
         actions.addStretch()
         actions.addWidget(self.code_btn)
 
         box.addLayout(top)
+        box.addWidget(self.board)
+        box.addWidget(self.board_note)
         box.addWidget(self.verdict)
         box.addWidget(self.details_btn)
         box.addWidget(self.details)
@@ -654,6 +717,14 @@ class NoCodeTab(QWidget):
 
     def update_threshold_label(self, value):
         self.threshold_label.setText(f"Уверенность для ответа «класс 1»: {value}%")
+
+    def data_changed(self):
+        target = self.target_box.currentText()
+        # target_box.clear() при загрузке новой таблицы на миг даёт пустую строку "".
+        # Такой колонки нет, поэтому ждём, пока в списке появится настоящая.
+        if self.on_data_changed is None or self.df is None or target not in self.df.columns:
+            return
+        self.on_data_changed(self.df, self.table_name, target)
 
     # ---------- значения по умолчанию (их меняют в «Настройках») ----------
     def set_default_threshold(self, percent):
@@ -694,6 +765,7 @@ class NoCodeTab(QWidget):
 
         self.df = numeric
         self.source = path
+        self.table_name = name
         self.file_label.setText(f"{name} · {len(numeric)} строк · {numeric.shape[1]} числовых столбцов")
         self.target_box.clear()
         self.target_box.addItems(list(numeric.columns))
@@ -702,6 +774,7 @@ class NoCodeTab(QWidget):
         else:
             self.target_box.setCurrentIndex(numeric.shape[1] - 1)  # последний столбец
 
+        self.data_changed()
         warnings = check_data(numeric, self.target_box.currentText())
         if warnings:
             self.show_status("Предупреждения: " + "; ".join(warnings))
@@ -710,6 +783,7 @@ class NoCodeTab(QWidget):
 
 
     def update_target_options(self, target):
+        self.data_changed()
         for widget in (self.positive_label, self.positive_box,
                        self.threshold_value_label, self.threshold_box):
             widget.hide()
@@ -725,8 +799,15 @@ class NoCodeTab(QWidget):
             counts = col.value_counts().sort_index()  # значение -> сколько строк
             for value, count in counts.items():
                 rest = len(col) - count  # строк, которые станут классом 0
-                if count >= 2 and rest >= 2:
-                    self.positive_box.addItem(f"{value}  ({count} строк)", value)
+                # Редкие значения не предлагаем: в тест попадёт 1–2 строки,
+                # и по ним нельзя понять, хороша модель или ей повезло
+                if count >= MIN_CLASS_ROWS and rest >= MIN_CLASS_ROWS:
+                    self.positive_box.addItem(f"{value:g}  ({plural(count, 'строка', 'строки', 'строк')})", value)
+            if self.positive_box.count() == 0:
+                self.positive_label.setText(f"Ни одно значение не встречается {MIN_CLASS_ROWS}+ раз. "
+                                            "Выберите другую колонку.")
+            else:
+                self.positive_label.setText("Какое значение считать «1»:")
             self.positive_label.show()
             self.positive_box.show()
         else:
@@ -741,57 +822,124 @@ class NoCodeTab(QWidget):
     # ---------- обучение ----------
     def train(self):
         if self.df is None:
-            QMessageBox.information(self, "Нет данных", "Сначала загрузите таблицу (шаг 1).")
+            QMessageBox.information(self, "Нет данных", "Сначала загрузите таблицу.")
             return
 
         target = self.target_box.currentText()
-        title, _subtitle, name, make_model, param_grid, _import = MODELS[self.model_box.currentIndex()]
         threshold = self.slider.value() / 100
-        cv_score = None
+        auto = self.model_box.currentIndex() == 0  # «Найти лучший автоматически»
 
         positive = None
         cut = None
         if not self.positive_box.isHidden():
+            if self.positive_box.count() == 0:
+                QMessageBox.information(self, "Нечего угадывать",
+                                        "В этой колонке нет значения, которое встречается достаточно часто. "
+                                        "Выберите другую колонку в «Что угадываем».")
+                return
             positive = self.positive_box.currentData()
         elif not self.threshold_box.isHidden():
             cut = self.threshold_box.value()
 
+        # Поиск по всем способам занимает несколько секунд - показываем часики
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.show_status("Ищем лучший способ…" if auto else "Обучаем…")
+        QApplication.processEvents()  # чтобы надпись успела появиться
         try:
             data = make_binary_target(self.df, target, positive=positive, threshold=cut)
             x_train, x_test, y_train, y_test = split_data(data, target)
 
-            if self.scale_check.isChecked():
-                pipe = make_pipeline(StandardScaler(), make_model())
+            if auto:
+                results = find_best_model(self.make_candidates(), x_train, y_train)
             else:
-                pipe = make_pipeline(make_model())
+                results = [self.train_one(MODELS[self.model_box.currentIndex() - 1], x_train, y_train)]
 
-            if self.auto_check.isChecked():
-                result = grid_search(pipe, x_train, y_train, param_grid)
-                model = result["grid"].best_estimator_
-                cv_score = result["best_score"]
-            else:
-                model = pipe.fit(x_train, y_train)
-
-            y_prob = model.predict_proba(x_test)
-            report = threshold_report(y_test, y_prob, threshold)
+            # Для каждого способа считаем метрики на тесте
+            for result in results:
+                y_prob = result["model"].predict_proba(x_test)
+                result["report"] = threshold_report(y_test, y_prob, threshold)
 
             dummy = DummyClassifier(strategy="most_frequent")
             dummy.fit(x_train, y_train)
             baseline = dummy.score(x_test, y_test)
         # Ошибки, которые пробрасывают make_binary_target, split_data, grid_search и to_classes
         except (KeyError, ValueError, TypeError, IndexError) as err:
+            logger.error("Ошибка обучения: %s", err)
             QMessageBox.critical(self, "Ошибка обучения", str(err))
             return
+        finally:
+            QApplication.restoreOverrideCursor()  # выполнится и при ошибке, и без неё
 
-        self.last_model = model
-        self.last_name = name
-        self.last_metrics = {k: float(v) for k, v in report.items() if k != "matrix"}
-        self.last_metrics["baseline"] = float(baseline)  # пригодится в Истории и Сравнении
-        if cv_score is not None:
-            self.last_metrics["cv_score"] = float(cv_score)
-        self.show_result(report, baseline)
-        self.show_status(f"Обучено: {title}")
+        for result in results:
+            result["metrics"] = self.make_metrics(result, baseline)
+        best = results[0]
+        self.auto_results = results if auto else []
+        self.last_model = best["model"]
+        self.last_name = best["name"]
+        self.last_metrics = best["metrics"]
+        self.feature_values = x_train  # по ним прогноз подставит средние значения
 
+        self.show_result(best["report"], baseline)
+        self.show_board(results if auto else None)
+        self.show_status(f"Лучший способ: {MODEL_TITLES[best['name']]}" if auto
+                         else f"Обучено: {MODEL_TITLES[best['name']]}")
+
+    def make_candidates(self):
+        """Все способы из MODELS в виде (имя, pipeline, сетка) - для автопоиска."""
+        candidates = []
+        for _title, _sub, name, make_model, param_grid, _import in MODELS:
+            candidates.append((name, self.make_pipe(make_model), param_grid))
+        return candidates
+
+    def make_pipe(self, make_model):
+        if self.scale_check.isChecked():
+            return make_pipeline(StandardScaler(), make_model())
+        return make_pipeline(make_model())
+
+    def train_one(self, entry, x_train, y_train):
+        """Обучает один выбранный способ. Возвращает словарь как у find_best_model."""
+        _title, _sub, name, make_model, param_grid, _import = entry
+        pipe = self.make_pipe(make_model)
+        if self.auto_check.isChecked():
+            result = grid_search(pipe, x_train, y_train, param_grid)
+            return {"name": name, "model": result["grid"].best_estimator_,
+                    "best_params": result["best_params"], "cv_score": result["best_score"]}
+        return {"name": name, "model": pipe.fit(x_train, y_train), "best_params": {}, "cv_score": None}
+
+    @staticmethod
+    def make_metrics(result, baseline):
+        """Числа для БД: метрики теста, baseline и оценка CV, если она есть."""
+        metrics = {k: float(v) for k, v in result["report"].items() if k != "matrix"}
+        metrics["baseline"] = float(baseline)  # пригодится в Истории и Сравнении
+        if result["cv_score"] is not None:
+            metrics["cv_score"] = float(result["cv_score"])
+        return metrics
+
+    def show_board(self, results):
+        """Таблица рейтинга после автопоиска. results=None - спрятать её."""
+        visible = results is not None
+        self.board.setVisible(visible)
+        self.board_note.setVisible(visible)
+        self.save_all_btn.setVisible(visible)
+        if not visible:
+            return
+        best_title = MODEL_TITLES[results[0]["name"]]
+        self.big_label.setText(f"{results[0]['report']['accuracy']:.0%}")
+        self.sub_label.setText(f"лучший способ: {best_title} · {self.sub_label.text()}")
+        self.board.setRowCount(len(results))
+        for row, result in enumerate(results):
+            values = [
+                str(row + 1),
+                MODEL_TITLES[result["name"]] + ("  ★ лучший" if row == 0 else ""),
+                short_params(result["best_params"]),
+                format_metric(result["cv_score"]),
+                format_metric(result["report"]["accuracy"]),
+            ]
+            for col, text in enumerate(values):
+                item = QTableWidgetItem(text)
+                if row == 0:
+                    item.setForeground(QColor("#F97316"))
+                self.board.setItem(row, col, item)
 
     def show_result(self, report, baseline):
         (tn, fp), (fn, tp) = report["matrix"]
@@ -807,17 +955,37 @@ class NoCodeTab(QWidget):
         self.found_label.setText(f"Нашла класс 1:\n{int(tp)} из {int(tp + fn)}")
         self.recognized_label.setText(f"Узнала класс 0:\n{int(tn)} из {int(tn + fp)}")
 
-        accuracy = report["accuracy"]
-        if accuracy <= baseline:
+        # Разницу с угадыванием считаем в примерах - так понятнее, чем 0.027
+        guessed = round(baseline * total)  # сколько угадало бы «всем самый частый класс»
+        diff = correct - guessed
+        ones, zeros = int(tp + fn), int(tn + fp)  # сколько в тесте примеров каждого класса
+        rare = min(ones, zeros)
+
+        if rare < MIN_TEST_EXAMPLES:
+            # Самое важное предупреждение: оценке по 1–4 примерам верить нельзя
+            rare_class = 1 if ones < zeros else 0
             self.verdict.setText(
-                f"<b>Это не лучше простого угадывания</b> (baseline {baseline:.3f}). "
+                f"<b>Результату нельзя верить.</b> В тесте всего "
+                f"{plural(rare, 'пример', 'примера', 'примеров')} класса {rare_class} из {total}. "
+                f"Модель угадала {correct}, простое угадывание - {guessed}. По такому малому числу "
+                "примеров нельзя понять, хороша модель или ей просто повезло. "
+                "Выберите значение или колонку, где оба класса встречаются чаще.")
+            self.verdict.setStyleSheet("background:#2A1608; color:#FDBA74; border:1px solid #9A3412; "
+                                       "border-radius:8px; padding:10px;")
+        elif diff <= 0:
+            self.verdict.setText(
+                f"<b>Не лучше простого угадывания.</b> Модель угадала {correct} из {total}, "
+                f"а если всем отвечать самым частым классом - {guessed} из {total}. "
                 "Попробуйте другой способ или поменяйте уверенность.")
             self.verdict.setStyleSheet("background:#2A2108; color:#FDE68A; border-radius:8px; padding:10px;")
         else:
-            self.verdict.setText(f"<b>Лучше простого угадывания</b> на {accuracy - baseline:.3f}.")
+            self.verdict.setText(
+                f"<b>Лучше простого угадывания</b> на {diff} из {total} "
+                f"(угадывание дало бы {guessed} из {total}).")
             self.verdict.setStyleSheet("background:#0F2A1A; color:#A7F3C0; border-radius:8px; padding:10px;")
         self.verdict.show()
         self.details_btn.setEnabled(True)
+        self.predict_btn.setEnabled(True)
 
         self.metrics_label.setText(
             f"Для любопытных: accuracy {format_metric(report['accuracy'])} · "
@@ -838,6 +1006,23 @@ class NoCodeTab(QWidget):
         self.show_status(f"Результат сохранён: эксперимент #{exp_id}")
         self.on_saved()
 
+    def save_all_to_db(self):
+        """После автопоиска сохраняет все способы - потом их удобно сравнить в Истории."""
+        try:
+            for result in self.auto_results:
+                save_experiment(result["name"], result["metrics"])
+        except (psycopg2.Error, TypeError) as err:
+            logger.error("Ошибка БД: %s", err)
+            QMessageBox.critical(self, "Ошибка БД", str(err))
+            return
+        self.show_status(f"Сохранено запусков: {len(self.auto_results)}")
+        self.on_saved()
+
+    def open_predict(self):
+        dialog = PredictDialog(self.last_model, self.feature_values,
+                               MODEL_TITLES[self.last_name], self.slider.value() / 100, self)
+        dialog.exec_()
+
     def export_model(self):
         path, _ = QFileDialog.getSaveFileName(self, "Сохранить модель",
                                               f"{self.last_name}.joblib", "Joblib (*.joblib)")
@@ -853,7 +1038,8 @@ class NoCodeTab(QWidget):
 
     def show_code(self):
         """Собирает скрипт, который повторяет текущий запуск, и открывает его в «С кодом»."""
-        _title, _sub, _name, _make, param_grid, import_line = MODELS[self.model_box.currentIndex()]
+        # Берём способ, который реально обучен (после автопоиска это победитель)
+        _title, _sub, _name, _make, param_grid, import_line = MODEL_BY_NAME[self.last_name]
         class_name = import_line.split()[-1]
         columns = list(self.df.columns)
         steps = f"StandardScaler(), {class_name}()" if self.scale_check.isChecked() else f"{class_name}()"
@@ -881,6 +1067,108 @@ class NoCodeTab(QWidget):
             f"print(threshold_report(y_test, y_prob, threshold={self.slider.value() / 100}))\n"
         )
         self.on_show_code(code)
+
+
+# ===========================================================================
+# Окно «Попробовать на своём примере»
+# ===========================================================================
+class PredictDialog(QDialog):
+    """Форма: по полю на каждый признак, кнопка «Предсказать» и ответ модели."""
+
+    def __init__(self, model, x_train, model_title, threshold, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Прогноз на своём примере")
+        self.setObjectName("page")
+        self.setMinimumWidth(560)
+        self.model = model
+        self.x_train = x_train
+        self.threshold = threshold
+        self.fields = {}  # колонка -> виджет, из которого берём значение
+
+        title = QLabel("Попробовать на своём примере")
+        title.setObjectName("title")
+        hint = QLabel(f"Модель: {model_title}. Сначала подставлены типичные значения (медианы) из обучающих данных.")
+        hint.setObjectName("small")
+        hint.setWordWrap(True)
+
+        form = QFormLayout()
+        for column in x_train.columns:
+            values = x_train[column].dropna()
+            if values.nunique() <= 10:
+                # Мало разных значений (класс билета, число родственников) - выбор из списка
+                field = QComboBox()
+                for value in sorted(values.unique()):
+                    field.addItem(f"{value:g}", float(value))  # :g убирает лишние нули: 3.0 -> 3
+            else:
+                field = QDoubleSpinBox()
+                field.setDecimals(2)
+                field.setRange(float(values.min()), float(values.max()))
+                field.setButtonSymbols(QDoubleSpinBox.NoButtons)
+            self.fields[column] = field
+            form.addRow(f"{column}  ({values.min():g}–{values.max():g})", field)
+        self.reset_values()
+
+        self.answer = QLabel("Нажмите «Предсказать»")
+        self.answer.setStyleSheet("font-size:16pt; font-weight:700")
+        self.confidence = QProgressBar()
+        self.confidence.setRange(0, 100)
+        self.confidence.setTextVisible(False)
+        self.confidence_label = QLabel("")
+        self.confidence_label.setObjectName("small")
+        note = QLabel("Это ответ модели, а не факт: она тоже ошибается.")
+        note.setObjectName("hint")
+
+        predict_btn = QPushButton("Предсказать")
+        predict_btn.setObjectName("primary")
+        predict_btn.clicked.connect(self.predict)
+        reset_btn = QPushButton("Вернуть типичные")
+        reset_btn.clicked.connect(self.reset_values)
+        buttons = QHBoxLayout()
+        buttons.addWidget(predict_btn)
+        buttons.addWidget(reset_btn)
+        buttons.addStretch()
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(title)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addLayout(buttons)
+        layout.addWidget(self.answer)
+        layout.addWidget(self.confidence)
+        layout.addWidget(self.confidence_label)
+        layout.addWidget(note)
+
+    def reset_values(self):
+        for column, field in self.fields.items():
+            median = float(self.x_train[column].median())  # медиана - «типичное» значение
+            if isinstance(field, QComboBox):
+                # выбираем вариант, ближайший к медиане
+                values = [field.itemData(i) for i in range(field.count())]
+                closest = min(range(len(values)), key=lambda i: abs(values[i] - median))
+                field.setCurrentIndex(closest)
+            else:
+                field.setValue(median)
+
+    def predict(self):
+        values = {}
+        for column, field in self.fields.items():
+            values[column] = field.currentData() if isinstance(field, QComboBox) else field.value()
+        try:
+            probability = predict_one(self.model, values)
+        except (ValueError, KeyError) as err:
+            logger.error("Ошибка прогноза: %s", err)
+            QMessageBox.critical(self, "Ошибка прогноза", str(err))
+            return
+        is_one = probability >= self.threshold
+        # Уверенность - вероятность того ответа, который модель выбрала
+        sure = probability if is_one else 1 - probability
+        self.answer.setText("Ответ: класс 1" if is_one else "Ответ: класс 0")
+        self.answer.setStyleSheet(f"font-size:16pt; font-weight:700; color:{'#86EFAC' if is_one else '#FDBA74'}")
+        self.confidence.setValue(round(sure * 100))
+        color = "#4ADE80" if is_one else "#FDBA74"  # цвет полосы как у ответа
+        self.confidence.setStyleSheet(f"QProgressBar::chunk {{ background: {color}; border-radius: 5px; }}")
+        self.confidence_label.setText(
+            f"уверенность {sure:.0%} · вероятность класса 1: {probability:.0%} · порог {self.threshold:.0%}")
 
 
 # ===========================================================================
@@ -1168,6 +1456,167 @@ class TrainTab(QWidget):
     def open_mode(self, index):
         self.segments.button(index).setChecked(True)
         self.stack.setCurrentIndex(index)
+
+
+# ===========================================================================
+# Раздел «Данные»: посмотреть таблицу до обучения
+# ===========================================================================
+class BalanceBar(QWidget):
+    """Полоса из двух частей: доля класса 1 (зелёным) и класса 0 (оранжевым)."""
+
+    def __init__(self):
+        super().__init__()
+        self.share = None  # доля класса 1 от 0 до 1
+        self.setFixedHeight(26)
+
+    def set_share(self, share):
+        self.share = share
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        if self.share is None:
+            painter.setBrush(QColor("#232B36"))
+            painter.drawRoundedRect(self.rect(), 6, 6)
+            return
+        green = round(self.width() * self.share)
+        painter.setBrush(QColor("#4ADE80"))
+        painter.drawRect(0, 0, green, self.height())
+        painter.setBrush(QColor("#C2410C"))
+        painter.drawRect(green, 0, self.width() - green, self.height())
+
+
+class DataTab(QWidget):
+    def __init__(self, on_open, on_example, on_go_train):
+        super().__init__()
+        self.setObjectName("page")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+        title = QLabel("Данные")
+        title.setObjectName("title")
+        open_btn = QPushButton("Открыть CSV…")
+        open_btn.clicked.connect(on_open)
+        example_btn = QPushButton("Пример: Титаник")
+        example_btn.clicked.connect(on_example)
+        top = QHBoxLayout()
+        top.addWidget(title)
+        top.addStretch()
+        top.addWidget(open_btn)
+        top.addWidget(example_btn)
+
+        self.summary = QLabel("Таблица ещё не загружена")
+        self.summary.setObjectName("small")
+
+        # Карточка «Что угадываем»: баланс классов
+        balance_card = QFrame()
+        balance_card.setObjectName("card")
+        balance_box = QVBoxLayout(balance_card)
+        self.target_title = QLabel("Что угадываем")
+        self.target_title.setStyleSheet("font-weight:700")
+        self.balance = BalanceBar()
+        self.balance_text = QLabel("")
+        self.balance_note = QLabel("")
+        self.balance_note.setObjectName("small")
+        self.balance_note.setWordWrap(True)
+        balance_box.addWidget(self.target_title)
+        balance_box.addWidget(self.balance)
+        balance_box.addWidget(self.balance_text)
+        balance_box.addWidget(self.balance_note)
+        balance_box.addStretch()
+
+        # Карточка «Колонки»: пропуски, мин, среднее, макс
+        columns_card = QFrame()
+        columns_card.setObjectName("card")
+        columns_box = QVBoxLayout(columns_card)
+        columns_title = QLabel("Колонки")
+        columns_title.setStyleSheet("font-weight:700")
+        self.columns = self.make_table(["Колонка", "Пропуски", "Мин", "Среднее", "Макс"])
+        columns_box.addWidget(columns_title)
+        columns_box.addWidget(self.columns)
+
+        cards = QHBoxLayout()
+        cards.addWidget(balance_card, 2)
+        cards.addWidget(columns_card, 3)
+
+        preview_title = QLabel("Первые строки")
+        preview_title.setStyleSheet("font-weight:700")
+        self.preview = self.make_table([])
+
+        go_btn = QPushButton("Перейти к обучению →")
+        go_btn.setObjectName("primary")
+        go_btn.clicked.connect(on_go_train)
+        bottom = QHBoxLayout()
+        bottom.addStretch()
+        bottom.addWidget(go_btn)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(self.summary)
+        layout.addLayout(cards, 2)
+        layout.addWidget(preview_title)
+        layout.addWidget(self.preview, 3)
+        layout.addLayout(bottom)
+
+    @staticmethod
+    def make_table(headers):
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
+        table.verticalHeader().hide()
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionMode(QAbstractItemView.NoSelection)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        return table
+
+    def show_data(self, df, name, target):
+        missing = int(df.isna().sum().sum())  # сначала по колонкам, потом всё вместе
+        self.summary.setText(f"{name} · {len(df)} строк · {df.shape[1]} числовых колонок · "
+                             + ("пропусков нет" if missing == 0 else f"пропусков: {missing}"))
+        self.show_balance(df, target)
+
+        # Колонки: describe() считает минимум, среднее и максимум сразу для всех
+        stats = df.describe()
+        self.columns.setRowCount(df.shape[1])
+        for row, column in enumerate(df.columns):
+            values = [
+                column + ("  (цель)" if column == target else ""),
+                str(int(df[column].isna().sum())),
+                f"{stats.loc['min', column]:g}",
+                f"{stats.loc['mean', column]:.2f}",
+                f"{stats.loc['max', column]:g}",
+            ]
+            for col, text in enumerate(values):
+                self.columns.setItem(row, col, QTableWidgetItem(text))
+
+        # Первые 20 строк
+        head = df.head(20)
+        self.preview.setColumnCount(head.shape[1])
+        self.preview.setHorizontalHeaderLabels(list(head.columns))
+        self.preview.setRowCount(len(head))
+        for row in range(len(head)):
+            for col in range(head.shape[1]):
+                value = head.iat[row, col]  # iat - значение по номеру строки и столбца
+                self.preview.setItem(row, col, QTableWidgetItem("—" if pd.isna(value) else f"{value:g}"))
+
+    def show_balance(self, df, target):
+        self.target_title.setText(f"Что угадываем: {target}")
+        counts = df[target].value_counts()
+        if len(counts) != 2:
+            self.balance.set_share(None)
+            self.balance_text.setText(f"В колонке {len(counts)} разных значений.")
+            self.balance_note.setText("На «Обучении» выберите, какое значение считать «1».")
+            return
+        one = max(counts.index)  # большее значение считаем классом 1
+        zero = min(counts.index)
+        share = counts[one] / counts.sum()
+        self.balance.set_share(share)
+        self.balance_text.setText(
+            f'<span style="color:#86EFAC"><b>{one:g}:</b> {counts[one]} ({share:.0%})</span>'
+            f'&nbsp;&nbsp;&nbsp;<span style="color:#FDBA74"><b>{zero:g}:</b> {counts[zero]} ({1 - share:.0%})</span>')
+        self.balance_note.setText(
+            f"Если всем отвечать самым частым классом, угадаешь {max(share, 1 - share):.0%}. "
+            "Это и есть простое угадывание: хорошая модель должна быть лучше.")
 
 
 # ===========================================================================
@@ -1763,6 +2212,10 @@ class MainWindow(QMainWindow):
         self.ready = ReadyModelsTab(status, get_last_trained=self.last_trained)
         self.train_tab = TrainTab(self.nocode, self.code, self.ready)
         self.history = HistoryTab(status, on_refresh=self.refresh_experiments)
+        self.data = DataTab(on_open=self.nocode.open_file,
+                            on_example=lambda: self.nocode.load_table(TITANIC_URL, "titanic.csv"),
+                            on_go_train=lambda: self.open_page(1))
+        self.nocode.on_data_changed = self.data.show_data  # загрузили таблицу - «Данные» обновятся
         self.docs = DocsTab()
         self.settings = SettingsTab(on_threshold=self.nocode.set_default_threshold,
                                     on_auto=self.nocode.set_default_auto,
@@ -1770,7 +2223,7 @@ class MainWindow(QMainWindow):
 
         # QStackedWidget показывает один раздел, меню слева переключает их
         self.pages = QStackedWidget()
-        for page in (self.train_tab, self.history, self.docs, self.settings):
+        for page in (self.data, self.train_tab, self.history, self.docs, self.settings):
             wrapper = page_widget()  # отступы вокруг раздела
             wrapper_layout = QVBoxLayout(wrapper)
             wrapper_layout.setContentsMargins(20, 16, 28, 16)
@@ -1789,9 +2242,9 @@ class MainWindow(QMainWindow):
         menu.addWidget(brand)
         menu.addSpacing(16)
         self.nav = QButtonGroup(self)  # нажата может быть только одна кнопка меню
-        self.nav_titles = ["Обучение", "История и сравнение", "Документация", "Настройки"]
+        self.nav_titles = ["Данные", "Обучение", "История и сравнение", "Документация", "Настройки"]
         for i, title in enumerate(self.nav_titles):
-            if i == 3:
+            if i == 4:
                 menu.addStretch()  # «Настройки» прижаты к низу, как в дизайне
             btn = QPushButton(title)
             btn.setObjectName("navbtn")
@@ -1801,7 +2254,8 @@ class MainWindow(QMainWindow):
         user = QLabel(getpass.getuser())
         user.setObjectName("user")
         menu.addWidget(user)
-        self.nav.button(0).setChecked(True)
+        self.nav.button(1).setChecked(True)  # стартуем с «Обучения»
+        self.pages.setCurrentIndex(1)
         self.nav.idClicked.connect(self.open_page)
 
         # ----- центральный виджет: меню + разделы, поверх - кнопка и панель ИИ -----
@@ -1841,12 +2295,12 @@ class MainWindow(QMainWindow):
     def open_page(self, index):
         self.nav.button(index).setChecked(True)
         self.pages.setCurrentIndex(index)
-        if index == 3:  # в «Настройках» показываем свежий счётчик вопросов ИИ
+        if index == 4:  # в «Настройках» показываем свежий счётчик вопросов ИИ
             self.settings.set_ai_status(self.ai_panel.asked)
 
     def show_code(self, code):
         self.code.set_code(code)
-        self.open_page(0)
+        self.open_page(1)
         self.train_tab.open_mode(1)
 
     def refresh_experiments(self):

@@ -224,3 +224,22 @@ def make_binary_target(df, target, positive=None, threshold=None):
             "Выберите другое значение или порог."
         )
     return df
+
+
+def find_best_model(candidates, x_train, y_train):
+    results = []
+    for name, pipe, param_grid in candidates:
+        result = grid_search(pipe, x_train, y_train, param_grid)
+        results.append({
+            "name": name,
+            "model": result["grid"].best_estimator_,
+            "best_params": result["best_params"],
+            "cv_score": result["best_score"],
+        })
+    results.sort(key=lambda r: r["cv_score"], reverse=True)  # лучший - первый
+    return results
+
+
+def predict_one(model, values):
+    row = pd.DataFrame([values])  # одна строка с теми же колонками, что при обучении
+    return float(model.predict_proba(row)[0][1])
