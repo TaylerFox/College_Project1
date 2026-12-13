@@ -1,37 +1,47 @@
+import logging
+
 import psycopg2
 
 from config import DB_PARAMS
 
+logger = logging.getLogger(__name__)
 
 def get_connection():
     try:
         return psycopg2.connect(**DB_PARAMS)
 
     except psycopg2.OperationalError as err:
+        logger.error("возникла проблема с подключением к базе данных: %s", err)
         raise psycopg2.OperationalError(f"возникла проблема с подключением к базе данных: {err}")
 
     except psycopg2.Error as err:
+        logger.error("возникла проблема с базой данных: %s", err)
         raise psycopg2.Error(f"возникла проблема с базой данных: {err}")
 
 
 def create_tables():
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("""CREATE TABLE IF NOT EXISTS experiments (
+    try:
+        cur.execute("""CREATE TABLE IF NOT EXISTS experiments (
             id SERIAL PRIMARY KEY,
             model_name TEXT,
             created_at TIMESTAMP DEFAULT NOW()
         )""")
-    cur.execute("""CREATE TABLE IF NOT EXISTS metrics (
+        cur.execute("""CREATE TABLE IF NOT EXISTS metrics (
             id SERIAL PRIMARY KEY,
             experiment_id INTEGER REFERENCES experiments(id),
             metric_name TEXT,
             value REAL
         )""")
-
-    conn.commit()
-    cur.close()
-    conn.close()
+        conn.commit()
+    except psycopg2.Error as err:
+        conn.rollback()
+        logger.error("Не удалось создать таблицы: %s", err)
+        raise
+    finally:
+        cur.close()
+        conn.close()
 
 
 def save_experiment(model_name, metrics):
@@ -54,13 +64,16 @@ def save_experiment(model_name, metrics):
         return exp_id
 
     except psycopg2.IntegrityError as err:
+        logger.error("нарушена связь между таблицами: %s", err)
         raise psycopg2.IntegrityError(f"нарушена связь между таблицами: {err}")
 
     except psycopg2.ProgrammingError as err:
+        logger.error("Произошла ошибка в SQL: %s", err)
         raise psycopg2.ProgrammingError(f"Произошла ошибка в SQL: {err}")
 
     except psycopg2.Error as err:
         conn.rollback()
+        logger.error("Произошла ошибка Базы Данных: %s", err)
         raise psycopg2.Error(f"Произошла ошибка Базы Данных: {err}")
 
     finally:

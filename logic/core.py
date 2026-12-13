@@ -1,9 +1,12 @@
+import logging
+
 import pandas as pd
 from sklearn import metrics
 from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+logger = logging.getLogger(__name__)
 
 def load_data(path):
     try:
@@ -11,24 +14,30 @@ def load_data(path):
         df = df.dropna()
         return df
     except FileNotFoundError as err:
+        logger.error("Файл не найден: %s", err)
         raise FileNotFoundError(f"Файл не найден: {path}\nВот детали: {err}")
 
     except pd.errors.EmptyDataError as err:
+        logger.error("Ваш файл пустой!: %s", err)
         raise pd.errors.EmptyDataError(f"Ваш файл пустой!: {path}\nВот детали: {err}")
 
     except pd.errors.ParserError as err:
+        logger.error("Файл испорчен: %s", err)
         raise pd.errors.ParserError(f"Ваш файл испорчен! "
                                     f"(К примеру строки с разным количеством столбцов): {path}"
                                     f"\nВот детали: {err}")
 
     except UnicodeDecodeError as err:
+        logger.error("Кодировка файла не совпадает с той, что ожидает программа: %s", err)
         raise ValueError(f"Кодировка файла не совпадает с той, что ожидает программа: {path}\nВот детали: {err}")
 
     except PermissionError as err:
+        logger.error("нет прав на чтение файла: %s", err)
         raise PermissionError(f"нет прав на чтение файла!: {path}"
                                  f"\nВот детали: {err}")
 
     except ValueError as err:
+        logger.error("Данные есть но они не подходят: %s", err)
         raise ValueError(f"Данные есть но они не подходят!: {path}\nВот детали: {err}")
 
 
@@ -63,9 +72,11 @@ def split_data(df, target, test_size=0.2, random_state=4):
         return x_train, x_test, y_train, y_test
 
     except KeyError as err:
+        logger.error("нет столбца: %s", err)
         raise KeyError(f"нет столбца {target}\nВот детали: {err}")
 
     except ValueError as err:
+        logger.error("слишком мало примеров в классе для stratify: %s", err)
         raise ValueError(f"слишком мало примеров в классе для stratify\nВот детали: {err}")
 
 
@@ -75,6 +86,7 @@ def train_model(model, x_train, y_train):
         return model
 
     except ValueError as err:
+        logger.error("Произошла ошибка при тренировке модели: %s", err)
         raise ValueError(f"Произошла ошибка при тренировке модели!\nВот детали: {err}")
 
 
@@ -84,6 +96,7 @@ def evaluate(model, x_test, y_test):
         return metrics.accuracy_score(y_test, y_pred)
 
     except ValueError as err:
+        logger.error("Произошла ошибка при расчете результатов модели: %s", err)
         raise ValueError(f"Произошла ошибка при расчете результатов модели!\nВот детали: {err}")
 
 
@@ -111,9 +124,11 @@ def cross_validate_model(model, df, target):
         return f"Среднее нашей кросс валидаций: {cv_mean:.3f}\nСтандартное отклонение:{cv_std:.3f}"
 
     except KeyError as err:
+        logger.error("Нет столбца: %s", err)
         raise KeyError(f"Нет столбца: {target}\nВот детали: {err}")
 
     except ValueError as err:
+        logger.error("Мало строк для кросс валидаций: %s", err)
         raise ValueError(f"Мало строк для кросс валидаций!\nВот детали: {err}")
 
 
@@ -155,9 +170,11 @@ def to_classes(positive_proba, threshold=0.5):
         return (y_proba >= threshold).astype(int)
 
     except IndexError as err:
+        logger.error("массив из одного столбца: %s", err)
         raise IndexError(f"массив из одного столбца!\nВот детали: {err}")
 
     except TypeError as err:
+        logger.error("передан обычный список а не numpy array: %s", err)
         raise TypeError(f"передан обычный список а не numpy array!\nВот детали: {err}")
 
 
@@ -179,4 +196,31 @@ def grid_search(model, x_train, y_train, param_grid):
         }
 
     except ValueError as err:
+        logger.error("Произошла ошибка при поиске параметров: %s", err)
         raise ValueError(f"Произошла ошибка при поиске параметров!\nВот детали: {err}")
+
+
+def make_binary_target(df, target, positive=None, threshold=None):
+    df = df.dropna(subset=[target]).copy()
+    col = df[target]
+
+    if threshold is not None:
+        df[target] = (col > threshold).astype(int)
+    elif positive is not None:
+        df[target] = (col == positive).astype(int)
+    elif col.nunique() == 2:
+        positive = sorted(col.unique())[1]
+        df[target] = (col == positive).astype(int)
+    else:
+        raise ValueError(
+            f"В колонке «{target}» {col.nunique()} разных значений. "
+            "Выберите, какое значение считать «1», или задайте порог."
+        )
+
+    counts = df[target].value_counts()
+    if len(counts) < 2 or counts.min() < 2:
+        raise ValueError(
+            "После разбиения на два класса в одном из них меньше 2 строк. "
+            "Выберите другое значение или порог."
+        )
+    return df

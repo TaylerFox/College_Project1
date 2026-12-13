@@ -1,30 +1,28 @@
 """
 ML Studio: интерфейс проекта на PyQt5.
 
-Вкладки:
-  1. «Обучение»        - три режима: «Без кода», «С кодом», «Готовые модели».
-  2. «История»         - все сохранённые запуски из PostgreSQL.
-  3. «Сравнение»       - выбранные запуски рядом друг с другом.
-  4. «Личный кабинет»  - статистика и настройки.
-  5. «Документация»    - справка по моделям и метрикам.
+Разделы в меню слева:
+  1. «Обучение»              - три режима: «Без кода», «С кодом», «Готовые модели».
+  2. «История и сравнение»   - сохранённые запуски из PostgreSQL; отмеченные можно сравнить.
+  3. «Документация»          - справка по моделям и метрикам.
+  4. «Настройки»             - значения по умолчанию, статус базы и ИИ.
 Справа у края окна - кнопка «Спросить ИИ», она открывает выезжающую панель.
 
-Файл лежит в той же папке, что core.py, db.py и config.py.
-Запуск: python app.py
+Слой интерфейса: использует logic.core и database.db, а они о нём не знают.
+Запуск: python main.py
 """
 
 import contextlib
 import getpass
 import io
 import json
+import logging
 import math
 import pickle
-import sys
 import traceback
 import types
 import urllib.error
 import urllib.request
-from collections import Counter
 
 import joblib
 import pandas as pd
@@ -40,7 +38,6 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter, QPolygon, QRegion
 from PyQt5.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -48,7 +45,6 @@ from PyQt5.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -65,7 +61,6 @@ from PyQt5.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -80,7 +75,16 @@ from sklearn.tree import DecisionTreeClassifier
 
 import config
 from database.db import delete_experiment, load_experiments, save_experiment
-from logic.core import check_data, grid_search, load_data, split_data, threshold_report
+from logic.core import (
+    check_data,
+    grid_search,
+    load_data,
+    make_binary_target,
+    split_data,
+    threshold_report,
+)
+
+logger = logging.getLogger(__name__)
 
 TITANIC_URL = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
 
@@ -165,11 +169,11 @@ DOCS = {
 выжил пассажир или нет.</p>
 <ul>
 <li><b>Обучение</b> - загрузить таблицу, выбрать способ и посмотреть результат.</li>
-<li><b>История</b> - все сохранённые запуски из базы PostgreSQL.</li>
-<li><b>Сравнение</b> - несколько запусков рядом, чтобы выбрать лучший.</li>
+<li><b>История и сравнение</b> - сохранённые запуски из PostgreSQL; отмеченные можно сравнить.</li>
+<li><b>Настройки</b> - значения по умолчанию, статус базы и ИИ.</li>
 </ul>
-<p>Архитектура - монолит: одна программа, один процесс. Интерфейс в <code>app.py</code>,
-логика в <code>core.py</code>, работа с базой в <code>db.py</code>.</p>""",
+<p>Архитектура - монолит: одна программа, один процесс. Интерфейс в <code>ui/app.py</code>,
+логика в <code>logic/core.py</code>, работа с базой в <code>database/db.py</code>.</p>""",
 
     "Логистическая регрессия": """
 <h2>Логистическая регрессия <span style="color:#FDBA74">- «Простой»</span></h2>
@@ -255,12 +259,8 @@ DOCS = {
 STYLE = """
 QWidget { color: #E6EAF0; font-family: "Segoe UI"; font-size: 10pt; }
 QMainWindow, QWidget#page { background: #11161D; }
-QTabWidget::pane { border: 0; }
-QTabWidget#main { background: #0B0F14; }
-QTabBar::tab { background: #0B0F14; color: #9AA5B4; padding: 12px 16px; border: 0; }
-QTabBar::tab:selected { color: #FFFFFF; font-weight: 600; border-bottom: 2px solid #F97316; }
-QLabel#brand { color: #F97316; font-weight: 700; padding: 0 12px; }
-QLabel#user { color: #9AA5B4; padding: 0 16px; }
+QLabel#brand { color: #F97316; font-weight: 700; font-size: 12pt; padding: 0 12px; }
+QLabel#user { color: #9AA5B4; font-size: 9pt; padding: 6px 12px 0 12px; }
 QGroupBox, QFrame#card { background: #161C25; border: 1px solid #232B36; border-radius: 10px; }
 QGroupBox { margin-top: 14px; padding: 18px 12px 12px 12px; font-weight: 600; }
 QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: #F97316; }
@@ -297,6 +297,17 @@ QStatusBar { background: #0B0F14; color: #9AA5B4; }
 QSlider::groove:horizontal { height: 4px; background: #364152; border-radius: 2px; }
 QSlider::sub-page:horizontal { background: #F97316; border-radius: 2px; }
 QSlider::handle:horizontal { background: #F97316; width: 16px; margin: -6px 0; border-radius: 8px; }
+QFrame#sidebar { background: #0B0F14; border-right: 1px solid #232B36; }
+QPushButton#navbtn { background: transparent; border: 0; border-radius: 8px; color: #C3CBD6;
+    text-align: left; padding: 10px 12px; }
+QPushButton#navbtn:hover { background: #161C25; }
+QPushButton#navbtn:checked { background: #2A1A0E; border: 0; color: #FFFFFF; font-weight: 600; }
+QLabel#bignum { color: #F97316; font-size: 40pt; font-weight: 700; }
+QLabel#field { color: #9AA5B4; font-size: 9pt; }
+QPushButton#toggle { background: transparent; border: 0; color: #C3CBD6; font-weight: 600;
+    text-align: left; padding: 6px 0; }
+QPushButton#toggle:checked { background: transparent; border: 0; }
+QFrame#actionbar { background: #161C25; border: 1px solid #F97316; border-radius: 10px; }
 """
 
 
@@ -453,51 +464,96 @@ class NoCodeTab(QWidget):
         self.last_metrics = None  # её метрики для БД
         self.last_name = None     # её имя для БД
 
-        layout = QHBoxLayout(self)
-        layout.addLayout(self.build_left(), 2)  # 2 и 3 - доли ширины
-        layout.addWidget(self.build_right(), 3)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.build_toolbar())
+        layout.addWidget(self.build_advanced())
+        layout.addWidget(self.build_result(), 1)
 
-    # ---------- левая колонка: три шага и кнопка «Обучить» ----------
-    def build_left(self):
+    # ---------- верх: таблица, цель, способ и «Обучить» в одну строку ----------
+    @staticmethod
+    def field(caption, *widgets):
+        """Подпись сверху и виджеты под ней - одна «колонка» панели."""
         column = QVBoxLayout()
+        column.setSpacing(4)
+        label = QLabel(caption)
+        label.setObjectName("field")
+        column.addWidget(label)
+        for widget in widgets:
+            column.addWidget(widget)
+        column.addStretch()
+        return column
 
-        step1 = QGroupBox("1. Загрузите таблицу")
-        box1 = QVBoxLayout(step1)
+    def build_toolbar(self):
+        card = QFrame()
+        card.setObjectName("card")
+        row = QHBoxLayout(card)
+        row.setSpacing(14)
+
+        # 1. Таблица: имя файла и две кнопки
         self.file_label = QLabel("Файл не выбран")
-        open_btn = QPushButton("Выбрать CSV…")
+        open_btn = QPushButton("Открыть CSV…")
         open_btn.clicked.connect(self.open_file)
         example_btn = QPushButton("Пример: Титаник")
         example_btn.clicked.connect(lambda: self.load_table(TITANIC_URL, "titanic.csv"))
-        buttons = QHBoxLayout()
+        file_buttons = QWidget()
+        buttons = QHBoxLayout(file_buttons)
+        buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(open_btn)
         buttons.addWidget(example_btn)
-        box1.addWidget(self.file_label)
-        box1.addLayout(buttons)
 
-        step2 = QGroupBox("2. Что угадываем?")
-        box2 = QVBoxLayout(step2)
+        # 2. Что угадываем. Если в колонке больше двух значений, ниже появится
+        #    вопрос, что считать «1» (выбор значения или порог).
         self.target_box = QComboBox()
-        box2.addWidget(self.target_box)
+        self.target_box.currentTextChanged.connect(self.update_target_options)
+        self.positive_label = QLabel("Какое значение считать «1»:")
+        self.positive_label.setObjectName("field")
+        self.positive_box = QComboBox()
+        self.threshold_value_label = QLabel("«1», если значение больше:")
+        self.threshold_value_label.setObjectName("field")
+        self.threshold_box = QDoubleSpinBox()
+        self.threshold_box.setDecimals(2)
+        self.threshold_box.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        for widget in (self.positive_label, self.positive_box,
+                       self.threshold_value_label, self.threshold_box):
+            widget.hide()
 
-        step3 = QGroupBox("3. Выберите способ")
-        box3 = QVBoxLayout(step3)
-        grid = QGridLayout()
-        self.model_group = QButtonGroup(self)  # выбрать можно только одну кнопку
-        for i, (title, subtitle, *_rest) in enumerate(MODELS):
-            btn = QPushButton(f"{title}\n{subtitle}")
-            btn.setCheckable(True)
-            btn.setMinimumHeight(52)
-            self.model_group.addButton(btn, i)   # i - номер модели в списке MODELS
-            grid.addWidget(btn, i // 2, i % 2)    # сетка 2×2
-        self.model_group.button(0).setChecked(True)
-        box3.addLayout(grid)
+        # 3. Способ: выпадающий список вместо четырёх кнопок
+        self.model_box = QComboBox()
+        for title, subtitle, *_rest in MODELS:
+            self.model_box.addItem(f"{title} ({subtitle})")
+
+        # Кнопка «Настройки» показывает и прячет панель с галочками и ползунком
+        self.settings_btn = QPushButton("Настройки")
+        self.settings_btn.setCheckable(True)
+        self.settings_btn.toggled.connect(lambda on: self.advanced.setVisible(on))
+        train_btn = QPushButton("▶  Обучить")
+        train_btn.setObjectName("primary")
+        train_btn.clicked.connect(self.train)
+
+        row.addLayout(self.field("Таблица", self.file_label, file_buttons), 3)
+        row.addLayout(self.field("Что угадываем", self.target_box, self.positive_label,
+                                 self.positive_box, self.threshold_value_label,
+                                 self.threshold_box), 2)
+        row.addLayout(self.field("Способ", self.model_box), 2)
+        row.addLayout(self.field(" ", self.settings_btn))
+        row.addLayout(self.field(" ", train_btn))
+        return card
+
+    # ---------- скрытая панель: дополнительные настройки ----------
+    def build_advanced(self):
+        self.advanced = QFrame()
+        self.advanced.setObjectName("card")
+        box = QHBoxLayout(self.advanced)
+        box.setSpacing(24)
 
         self.auto_check = QCheckBox("Подобрать настройки автоматически")
         self.auto_check.setChecked(True)
         self.scale_check = QCheckBox("Привести числа к одному масштабу")
         self.scale_check.setChecked(True)
-        box3.addWidget(self.auto_check)
-        box3.addWidget(self.scale_check)
+        checks = QVBoxLayout()
+        checks.addWidget(self.auto_check)
+        checks.addWidget(self.scale_check)
 
         # QSlider умеет только целые числа, поэтому шкала 5-95, а порог = значение / 100
         self.threshold_label = QLabel()
@@ -509,37 +565,52 @@ class NoCodeTab(QWidget):
         self.update_threshold_label(50)
         hint = QLabel("Выше - модель реже отвечает «класс 1», зато ошибается реже.")
         hint.setObjectName("hint")
-        hint.setWordWrap(True)
-        box3.addWidget(self.threshold_label)
-        box3.addWidget(self.slider)
-        box3.addWidget(hint)
+        slider_box = QVBoxLayout()
+        slider_box.addWidget(self.threshold_label)
+        slider_box.addWidget(self.slider)
+        slider_box.addWidget(hint)
 
-        train_btn = QPushButton("▶  Обучить")
-        train_btn.setObjectName("primary")
-        train_btn.clicked.connect(self.train)
+        box.addLayout(checks)
+        box.addLayout(slider_box, 1)
+        self.advanced.hide()  # по умолчанию спрятана, чтобы не перегружать экран
+        return self.advanced
 
-        column.addWidget(step1)
-        column.addWidget(step2)
-        column.addWidget(step3)
-        column.addWidget(train_btn)
-        column.addStretch()
-        return column
-
-    # ---------- правая колонка: результат ----------
-    def build_right(self):
+    # ---------- результат: крупная цифра, точки, вывод, подробности ----------
+    def build_result(self):
         card = QFrame()
         card.setObjectName("card")
         box = QVBoxLayout(card)
+        box.setSpacing(12)
 
-        caption = QLabel("РЕЗУЛЬТАТ")
-        caption.setObjectName("caption")
-        self.headline = QLabel("Загрузите таблицу и нажмите «Обучить»")
-        self.headline.setObjectName("headline")
-        self.headline.setWordWrap(True)
+        self.big_label = QLabel("—")
+        self.big_label.setObjectName("bignum")
+        self.sub_label = QLabel("Загрузите таблицу и нажмите «Обучить»")
+        self.sub_label.setObjectName("small")
+        number = QVBoxLayout()
+        number.addWidget(self.big_label)
+        number.addWidget(self.sub_label)
+        number.addStretch()
         self.dots = DotsWidget()
+        top = QHBoxLayout()
+        top.addLayout(number)
+        top.addSpacing(24)
+        top.addWidget(self.dots, 1)
+
+        self.verdict = QLabel("")
+        self.verdict.setWordWrap(True)
+        self.verdict.hide()
+
+        # «Подробнее» раскрывает карточки и метрики - для тех, кому интересно
+        self.details_btn = QPushButton("Подробнее о результате ▸")
+        self.details_btn.setObjectName("toggle")
+        self.details_btn.setCheckable(True)
+        self.details_btn.setEnabled(False)
+        self.details_btn.toggled.connect(self.toggle_details)
+        self.details = QWidget()
+        details_box = QVBoxLayout(self.details)
+        details_box.setContentsMargins(0, 0, 0, 0)
         self.legend = QLabel("")
         self.legend.setObjectName("small")
-
         stats = QHBoxLayout()
         self.found_label = QLabel("—")
         self.found_label.setObjectName("stat")
@@ -547,16 +618,19 @@ class NoCodeTab(QWidget):
         self.recognized_label.setObjectName("stat")
         stats.addWidget(self.found_label)
         stats.addWidget(self.recognized_label)
-
-        self.verdict = QLabel("")
-        self.verdict.setWordWrap(True)
+        self.metrics_label = QLabel("")
+        self.metrics_label.setObjectName("small")
+        details_box.addWidget(self.legend)
+        details_box.addLayout(stats)
+        details_box.addWidget(self.metrics_label)
+        self.details.hide()
 
         actions = QHBoxLayout()
-        self.save_btn = QPushButton("Сохранить результат")
+        self.save_btn = QPushButton("Сохранить")
         self.save_btn.clicked.connect(self.save_to_db)
         self.export_btn = QPushButton("Скачать модель")
         self.export_btn.clicked.connect(self.export_model)
-        self.code_btn = QPushButton("Показать код этого запуска →")
+        self.code_btn = QPushButton("Показать код →")
         self.code_btn.setObjectName("link")
         self.code_btn.clicked.connect(self.show_code)
         for btn in (self.save_btn, self.export_btn, self.code_btn):
@@ -566,26 +640,30 @@ class NoCodeTab(QWidget):
         actions.addStretch()
         actions.addWidget(self.code_btn)
 
-        self.metrics_label = QLabel("")
-        self.metrics_label.setObjectName("small")
-
-        box.addWidget(caption)
-        box.addWidget(self.headline)
-        box.addWidget(self.dots)
-        box.addWidget(self.legend)
-        box.addLayout(stats)
+        box.addLayout(top)
         box.addWidget(self.verdict)
+        box.addWidget(self.details_btn)
+        box.addWidget(self.details)
+        box.addStretch(1)  # всё свободное место уходит сюда, а не в точки
         box.addLayout(actions)
-        box.addWidget(self.metrics_label)
-        box.addStretch()
         return card
+
+    def toggle_details(self, opened):
+        self.details.setVisible(opened)
+        self.details_btn.setText("Подробнее о результате ▾" if opened else "Подробнее о результате ▸")
 
     def update_threshold_label(self, value):
         self.threshold_label.setText(f"Уверенность для ответа «класс 1»: {value}%")
 
+    # ---------- значения по умолчанию (их меняют в «Настройках») ----------
     def set_default_threshold(self, percent):
-        """Вызывается из «Личного кабинета», когда меняют порог по умолчанию."""
         self.slider.setValue(percent)
+
+    def set_default_auto(self, checked):
+        self.auto_check.setChecked(checked)
+
+    def set_default_scale(self, checked):
+        self.scale_check.setChecked(checked)
 
     # ---------- загрузка данных ----------
     def open_file(self):
@@ -601,6 +679,7 @@ class NoCodeTab(QWidget):
         # и ошибки pandas (EmptyDataError, ParserError - это ValueError).
         # Нет интернета для примера - тоже OSError.
         except (OSError, ValueError) as err:
+            logger.error("Не удалось загрузить: %s", err)
             QMessageBox.warning(self, "Не удалось загрузить", str(err))
             return
 
@@ -629,6 +708,36 @@ class NoCodeTab(QWidget):
         else:
             self.show_status(f"Загружено: {name}")
 
+
+    def update_target_options(self, target):
+        for widget in (self.positive_label, self.positive_box,
+                       self.threshold_value_label, self.threshold_box):
+            widget.hide()
+        if self.df is None or target not in self.df.columns:
+            return
+
+        col = self.df[target].dropna()
+        if col.nunique() == 2:
+            return  # уже два класса, ничего спрашивать не нужно
+        if col.nunique() <= 10:
+            # Немного значений (Pclass, SibSp): выбираем одно, остальные станут 0
+            self.positive_box.clear()
+            counts = col.value_counts().sort_index()  # значение -> сколько строк
+            for value, count in counts.items():
+                rest = len(col) - count  # строк, которые станут классом 0
+                if count >= 2 and rest >= 2:
+                    self.positive_box.addItem(f"{value}  ({count} строк)", value)
+            self.positive_label.show()
+            self.positive_box.show()
+        else:
+            # Много значений (Age, Fare): делим по порогу, по умолчанию медиана
+            self.threshold_box.setRange(float(col.min()), float(col.max()))
+            self.threshold_box.setValue(float(col.median()))
+            self.threshold_value_label.show()
+            self.threshold_box.show()
+
+
+
     # ---------- обучение ----------
     def train(self):
         if self.df is None:
@@ -636,12 +745,20 @@ class NoCodeTab(QWidget):
             return
 
         target = self.target_box.currentText()
-        title, _subtitle, name, make_model, param_grid, _import = MODELS[self.model_group.checkedId()]
+        title, _subtitle, name, make_model, param_grid, _import = MODELS[self.model_box.currentIndex()]
         threshold = self.slider.value() / 100
         cv_score = None
 
+        positive = None
+        cut = None
+        if not self.positive_box.isHidden():
+            positive = self.positive_box.currentData()
+        elif not self.threshold_box.isHidden():
+            cut = self.threshold_box.value()
+
         try:
-            x_train, x_test, y_train, y_test = split_data(self.df, target)
+            data = make_binary_target(self.df, target, positive=positive, threshold=cut)
+            x_train, x_test, y_train, y_test = split_data(data, target)
 
             if self.scale_check.isChecked():
                 pipe = make_pipeline(StandardScaler(), make_model())
@@ -661,7 +778,7 @@ class NoCodeTab(QWidget):
             dummy = DummyClassifier(strategy="most_frequent")
             dummy.fit(x_train, y_train)
             baseline = dummy.score(x_test, y_test)
-        # Ошибки, которые пробрасывают split_data, grid_search, train_model и to_classes
+        # Ошибки, которые пробрасывают make_binary_target, split_data, grid_search и to_classes
         except (KeyError, ValueError, TypeError, IndexError) as err:
             QMessageBox.critical(self, "Ошибка обучения", str(err))
             return
@@ -675,13 +792,14 @@ class NoCodeTab(QWidget):
         self.show_result(report, baseline)
         self.show_status(f"Обучено: {title}")
 
+
     def show_result(self, report, baseline):
         (tn, fp), (fn, tp) = report["matrix"]
         correct = int(tn + tp)
         total = int(tn + fp + fn + tp)
 
-        self.headline.setText(
-            f'Модель угадала <span style="color:#F97316">{correct} из {total}</span> примеров')
+        self.big_label.setText(f"{correct / total:.0%}")
+        self.sub_label.setText(f"угадала {correct} из {total}")
         self.dots.set_dots(correct, total - correct)
         self.legend.setText(
             f'<span style="color:#4ADE80">■</span> угадала ({correct}) &nbsp;&nbsp; '
@@ -698,6 +816,8 @@ class NoCodeTab(QWidget):
         else:
             self.verdict.setText(f"<b>Лучше простого угадывания</b> на {accuracy - baseline:.3f}.")
             self.verdict.setStyleSheet("background:#0F2A1A; color:#A7F3C0; border-radius:8px; padding:10px;")
+        self.verdict.show()
+        self.details_btn.setEnabled(True)
 
         self.metrics_label.setText(
             f"Для любопытных: accuracy {format_metric(report['accuracy'])} · "
@@ -711,7 +831,8 @@ class NoCodeTab(QWidget):
     def save_to_db(self):
         try:
             exp_id = save_experiment(self.last_name, self.last_metrics)
-        except (psycopg2.Error, TypeError) as err:  # нет связи с БД или не тот тип данных
+        except (psycopg2.Error, TypeError) as err:
+            logger.error("Ошибка БД: %s", err)
             QMessageBox.critical(self, "Ошибка БД", str(err))
             return
         self.show_status(f"Результат сохранён: эксперимент #{exp_id}")
@@ -724,14 +845,15 @@ class NoCodeTab(QWidget):
             return
         try:
             joblib.dump(self.last_model, path)
-        except OSError as err:  # нет прав на запись, диск заполнен
+        except OSError as err:
+            logger.error("Не удалось сохранить: %s", err)
             QMessageBox.critical(self, "Не удалось сохранить", str(err))
             return
         self.show_status(f"Модель сохранена: {path}")
 
     def show_code(self):
         """Собирает скрипт, который повторяет текущий запуск, и открывает его в «С кодом»."""
-        _title, _sub, _name, _make, param_grid, import_line = MODELS[self.model_group.checkedId()]
+        _title, _sub, _name, _make, param_grid, import_line = MODELS[self.model_box.currentIndex()]
         class_name = import_line.split()[-1]
         columns = list(self.df.columns)
         steps = f"StandardScaler(), {class_name}()" if self.scale_check.isChecked() else f"{class_name}()"
@@ -831,13 +953,11 @@ class CodeTab(QWidget):
 
         self.console.appendPlainText(">>> запуск")
         try:
-            # redirect_stdout временно отправляет print не в терминал, а в buffer
             with contextlib.redirect_stdout(buffer):
-                # exec выполняет любой код пользователя. Заранее неизвестно, какая
-                # ошибка в нём будет, поэтому здесь (и только здесь) ловим Exception.
                 exec(code, self.namespace)  # noqa: S102
-        except Exception:  # noqa: BLE001
-            error = traceback.format_exc()  # полный текст ошибки с номером строки
+        except Exception as err:
+            logger.error("Ошибка: %s", err)
+            error = traceback.format_exc()
 
         output = buffer.getvalue().rstrip()
         if output:
@@ -957,6 +1077,7 @@ class ReadyModelsTab(QWidget):
             # joblib.load может выполнить код из файла - открывайте только свои модели
             model = joblib.load(path)
         except (OSError, EOFError, ValueError, pickle.UnpicklingError, AttributeError) as err:
+            logger.error("Не удалось открыть: %s", err)
             QMessageBox.critical(self, "Не удалось открыть", str(err))
             return
         self.set_model(model, None, path.split("/")[-1], {})
@@ -998,6 +1119,7 @@ class ReadyModelsTab(QWidget):
         try:
             probability = self.model.predict_proba(row)[0, 1]
         except (ValueError, IndexError) as err:
+            logger.error("Ошибка предсказания: %s", err)
             QMessageBox.critical(self, "Ошибка предсказания", str(err))
             return
 
@@ -1024,6 +1146,10 @@ class TrainTab(QWidget):
         self.stack = QStackedWidget()
         self.segments = QButtonGroup(self)
         bar = QHBoxLayout()
+        title = QLabel("Обучение")
+        title.setObjectName("title")
+        bar.addWidget(title)
+        bar.addStretch()
         for i, (title, page) in enumerate([("Без кода", nocode), ("С кодом", code),
                                            ("Готовые модели", ready)]):
             btn = QPushButton(title)
@@ -1032,7 +1158,6 @@ class TrainTab(QWidget):
             self.segments.addButton(btn, i)
             bar.addWidget(btn)
             self.stack.addWidget(page)
-        bar.addStretch()
         self.segments.button(0).setChecked(True)
         self.segments.idClicked.connect(self.stack.setCurrentIndex)
 
@@ -1046,81 +1171,187 @@ class TrainTab(QWidget):
 
 
 # ===========================================================================
-# Вкладка «История»
+# Раздел «История и сравнение»
 # ===========================================================================
+def plural_runs(count):
+    """1 запуск, 2 запуска, 5 запусков."""
+    if count % 10 == 1 and count % 100 != 11:
+        return f"{count} запуск"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return f"{count} запуска"
+    return f"{count} запусков"
+
+
+class ComparePanel(QFrame):
+    """Блок сравнения. Живёт внутри «Истории» и раскрывается после «Сравнить»."""
+
+    def __init__(self, on_close):
+        super().__init__()
+        self.setObjectName("actionbar")  # та же оранжевая рамка, что у панели действий
+
+        self.title = QLabel("Сравнение")
+        self.title.setStyleSheet("font-size:13pt; font-weight:700")
+        close_btn = QPushButton("Закрыть сравнение ✕")
+        close_btn.clicked.connect(on_close)
+        header = QHBoxLayout()
+        header.addWidget(self.title)
+        header.addStretch()
+        header.addWidget(close_btn)
+
+        self.verdict = QLabel("")
+        self.verdict.setWordWrap(True)
+
+        self.table = QTableWidget(0, 0)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        note = QLabel("Зелёным - лучшее значение в строке. Если тестовая выборка маленькая, "
+                      "разница в 1–2 примера может быть случайной.")
+        note.setObjectName("small")
+        note.setWordWrap(True)
+        left = QVBoxLayout()
+        left.addWidget(self.table)
+        left.addWidget(note)
+
+        chart_box = QVBoxLayout()
+        chart_title = QLabel("Accuracy на графике")
+        chart_title.setStyleSheet("font-weight:600")
+        self.chart = BarChart()
+        chart_box.addWidget(chart_title)
+        chart_box.addWidget(self.chart)
+        chart_box.addStretch()
+
+        row = QHBoxLayout()
+        row.addLayout(left, 3)
+        row.addLayout(chart_box, 2)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(header)
+        layout.addWidget(self.verdict)
+        layout.addLayout(row)
+
+    def show_experiments(self, experiments):
+        names = [f"#{e['id']} {MODEL_TITLES.get(e['model_name'], e['model_name'])}" for e in experiments]
+        ids = " и ".join(f"#{e['id']}" for e in experiments)
+        self.title.setText(f"Сравнение: {ids}" if len(experiments) > 1 else f"Запуск {ids}")
+        baseline = experiments[0]["metrics"].get("baseline")
+
+        # Строки - метрики, столбцы - запуски и «Угадывание»
+        self.table.clear()
+        self.table.setRowCount(len(METRIC_ROWS))
+        self.table.setColumnCount(len(experiments) + 1)
+        self.table.setHorizontalHeaderLabels(names + ["Угадывание"])
+        self.table.setVerticalHeaderLabels([f"{title}\n{hint}" for _k, title, hint in METRIC_ROWS])
+
+        for row, (key, _title, _hint) in enumerate(METRIC_ROWS):
+            values = [e["metrics"].get(key) for e in experiments]
+            real = [v for v in values if v is not None and not math.isnan(v)]  # без None и nan
+            best = max(real) if real else None
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(format_metric(value))
+                item.setTextAlignment(Qt.AlignCenter)
+                if value is not None and value == best and len(real) > 1:
+                    item.setForeground(QColor("#86EFAC"))
+                self.table.setItem(row, col, item)
+            # Для простого угадывания честно знаем только accuracy
+            base_text = format_metric(baseline) if key == "accuracy" else "—"
+            base_item = QTableWidgetItem(base_text)
+            base_item.setTextAlignment(Qt.AlignCenter)
+            base_item.setForeground(QColor("#9AA5B4"))
+            self.table.setItem(row, len(experiments), base_item)
+
+        # Вывод простыми словами
+        best_exp = max(experiments, key=lambda e: e["metrics"].get("accuracy") or 0)
+        best_acc = best_exp["metrics"].get("accuracy") or 0
+        best_name = MODEL_TITLES.get(best_exp["model_name"], best_exp["model_name"])
+        lead = f"Лучше всех - #{best_exp['id']} {best_name}" if len(experiments) > 1 \
+            else f"#{best_exp['id']} {best_name}"
+        text = f"<b>{lead}</b>: угадывает {best_acc * 100:.0f} из 100."
+        if baseline is not None:
+            diff = (best_acc - baseline) * 100
+            text += f" Это на {diff:.0f} из 100 лучше простого угадывания." if diff > 0 \
+                else " Но это не лучше простого угадывания."
+        self.verdict.setText(text)
+        self.verdict.setStyleSheet("background:#0F2A1A; color:#BBF7D0; border:1px solid #1F5130; "
+                                   "border-radius:8px; padding:10px;")
+
+        bars = [(name, e["metrics"].get("accuracy") or 0, "#F97316" if e is best_exp else "#93C5FD")
+                for name, e in zip(names, experiments, strict=True)]
+        if baseline is not None:
+            bars.append(("Угадывание", baseline, "#4B5768"))
+        self.chart.set_bars(bars)
+
+
 class HistoryTab(QWidget):
     COLUMNS = ("", "№", "Способ", "Дата", "Accuracy", "Recall", "Порог", "Итог")
 
-    def __init__(self, show_status, on_compare, on_refresh):
+    def __init__(self, show_status, on_refresh):
         super().__init__()
         self.setObjectName("page")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.show_status = show_status
-        self.on_compare = on_compare  # функция главного окна: открыть «Сравнение»
         self.on_refresh = on_refresh  # функция главного окна: перечитать БД
         self.experiments = []
 
-        title = QLabel("История моделей")
+        title = QLabel("История и сравнение")
         title.setObjectName("title")
-        subtitle = QLabel("Каждый сохранённый запуск - строка в таблице experiments")
-        subtitle.setObjectName("small")
+        self.stats_label = QLabel("")
+        self.stats_label.setObjectName("small")
         refresh_btn = QPushButton("Обновить")
         refresh_btn.clicked.connect(self.on_refresh)
         top = QHBoxLayout()
         heading = QVBoxLayout()
         heading.addWidget(title)
-        heading.addWidget(subtitle)
+        heading.addWidget(self.stats_label)
         top.addLayout(heading)
         top.addStretch()
         top.addWidget(refresh_btn)
+
+        hint = QLabel("Отметьте запуски галочками и нажмите «Сравнить». Клик по строке тоже ставит галочку.")
+        hint.setObjectName("small")
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)  # только чтение
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)  # выделяется вся строка
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)    # выбор - галочками
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeToContents)  # по ширине содержимого
         header.setSectionResizeMode(2, QHeaderView.Stretch)         # «Способ» тянется
         header.setSectionResizeMode(7, QHeaderView.Stretch)         # «Итог» тянется
-        self.table.itemSelectionChanged.connect(self.show_details)
+        self.table.cellClicked.connect(self.toggle_row)
+        self.table.itemChanged.connect(self.update_checked)
 
-        bottom = QHBoxLayout()
-        self.selected_label = QLabel("Отметьте галочками запуски для сравнения")
-        self.selected_label.setObjectName("small")
-        compare_btn = QPushButton("Сравнить выбранные →")
+        # Панель действий: появляется, только когда что-то отмечено
+        self.action_bar = QFrame()
+        self.action_bar.setObjectName("actionbar")
+        bar = QHBoxLayout(self.action_bar)
+        self.selected_label = QLabel("")
+        self.selected_label.setStyleSheet("font-weight:600")
+        clear_btn = QPushButton("Снять выбор")
+        clear_btn.clicked.connect(self.clear_checks)
+        delete_btn = QPushButton("Удалить")
+        delete_btn.setObjectName("danger")
+        delete_btn.clicked.connect(self.delete_checked)
+        compare_btn = QPushButton("Сравнить →")
         compare_btn.setObjectName("primary")
         compare_btn.clicked.connect(self.compare_checked)
-        bottom.addWidget(self.selected_label)
-        bottom.addStretch()
-        bottom.addWidget(compare_btn)
-        self.table.itemChanged.connect(self.update_checked_count)
+        bar.addWidget(self.selected_label)
+        bar.addStretch()
+        bar.addWidget(clear_btn)
+        bar.addWidget(delete_btn)
+        bar.addWidget(compare_btn)
+        self.action_bar.hide()
 
-        center = QVBoxLayout()
-        center.addLayout(top)
-        center.addWidget(self.table)
-        center.addLayout(bottom)
+        self.compare = ComparePanel(on_close=self.close_compare)
+        self.compare.hide()
 
-        # ----- справа: подробности выбранного запуска -----
-        details = QFrame()
-        details.setObjectName("card")
-        details.setFixedWidth(320)
-        side = QVBoxLayout(details)
-        self.details_label = QLabel("Выберите строку в таблице")
-        self.details_label.setWordWrap(True)
-        self.details_label.setAlignment(Qt.AlignTop)
-        self.delete_btn = QPushButton("Удалить запуск")
-        self.delete_btn.setObjectName("danger")
-        self.delete_btn.setEnabled(False)
-        self.delete_btn.clicked.connect(self.delete_selected)
-        side.addWidget(self.details_label)
-        side.addStretch()
-        side.addWidget(self.delete_btn)
-
-        layout = QHBoxLayout(self)
-        layout.addLayout(center, 1)
-        layout.addWidget(details)
+        layout = QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(hint)
+        layout.addWidget(self.table, 1)
+        layout.addWidget(self.action_bar)
+        layout.addWidget(self.compare, 3)
 
     def set_experiments(self, experiments):
         self.experiments = experiments
@@ -1151,238 +1382,158 @@ class HistoryTab(QWidget):
                     item.setForeground(QColor(color))
                 self.table.setItem(row, col, item)
         self.table.blockSignals(False)
-        self.update_checked_count()
-        self.details_label.setText("Выберите строку в таблице")
-        self.delete_btn.setEnabled(False)
+        self.update_stats(experiments)
+        self.update_checked()
+        self.close_compare()
+
+    def update_stats(self, experiments):
+        """Короткая строка над таблицей вместо отдельного «Личного кабинета»."""
+        if not experiments:
+            self.stats_label.setText("Пока нет сохранённых запусков")
+            return
+        with_acc = [e for e in experiments if "accuracy" in e["metrics"]]
+        better = sum(1 for e in experiments if compare_with_baseline(e["metrics"])[0] == "лучше угадывания")
+        text = plural_runs(len(experiments))
+        if with_acc:
+            best = max(with_acc, key=lambda e: e["metrics"]["accuracy"])
+            text += f" · лучший: #{best['id']}, accuracy {best['metrics']['accuracy']:.3f}"
+        text += f" · лучше угадывания: {better}"
+        self.stats_label.setText(text)
+
+    def toggle_row(self, row, column):
+        if column == 0:
+            return  # по самой галочке Qt щёлкает сам
+        item = self.table.item(row, 0)
+        item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
 
     def checked_experiments(self):
         return [exp for row, exp in enumerate(self.experiments)
                 if self.table.item(row, 0).checkState() == Qt.Checked]
 
-    def update_checked_count(self):
-        count = len(self.checked_experiments())
-        self.selected_label.setText(f"Выбрано запусков: {count}" if count
-                                    else "Отметьте галочками запуски для сравнения")
+    def update_checked(self):
+        chosen = self.checked_experiments()
+        # Смена фона тоже вызывает itemChanged, поэтому на время отключаем сигналы,
+        # иначе эта функция вызывала бы сама себя без конца
+        self.table.blockSignals(True)
+        for row, exp in enumerate(self.experiments):  # подсвечиваем отмеченные строки
+            color = QColor("#2A1A0E") if exp in chosen else QColor(0, 0, 0, 0)
+            for col in range(self.table.columnCount()):
+                item = self.table.item(row, col)
+                if item is not None:
+                    item.setBackground(color)
+        self.table.blockSignals(False)
+        if chosen:
+            ids = ", ".join(f"#{e['id']}" for e in chosen)
+            self.selected_label.setText(f"Выбрано {plural_runs(len(chosen))}: {ids}")
+        self.action_bar.setVisible(bool(chosen))
+
+    def clear_checks(self):
+        self.table.blockSignals(True)
+        for row in range(self.table.rowCount()):
+            self.table.item(row, 0).setCheckState(Qt.Unchecked)
+        self.table.blockSignals(False)
+        self.update_checked()
 
     def compare_checked(self):
         chosen = self.checked_experiments()
-        if len(chosen) < 2:
-            QMessageBox.information(self, "Мало запусков", "Отметьте хотя бы два запуска.")
-            return
-        self.on_compare(chosen)
+        self.compare.show_experiments(chosen)
+        self.action_bar.hide()
+        self.compare.show()
 
-    def current_experiment(self):
-        row = self.table.currentRow()
-        return self.experiments[row] if 0 <= row < len(self.experiments) else None
+    def close_compare(self):
+        self.compare.hide()
+        self.action_bar.setVisible(bool(self.checked_experiments()))
 
-    def show_details(self):
-        exp = self.current_experiment()
-        if exp is None:
-            return
-        metrics = exp["metrics"]
-        date = exp["created_at"]
-        date_text = date.strftime("%d.%m.%Y, %H:%M") if hasattr(date, "strftime") else str(date)
-        lines = "".join(
-            f"<tr><td style='color:#9AA5B4; padding-right:12px'>{title}</td>"
-            f"<td><b>{format_metric(metrics.get(key))}</b></td></tr>"
-            for key, title, _hint in METRIC_ROWS)
-        self.details_label.setText(
-            f"<p style='color:#9AA5B4'>ЗАПУСК #{exp['id']}</p>"
-            f"<h3>{MODEL_TITLES.get(exp['model_name'], exp['model_name'])}</h3>"
-            f"<p style='color:#9AA5B4'>{date_text}</p>"
-            f"<table>{lines}</table>"
-            f"<p>Простое угадывание: {format_metric(metrics.get('baseline'))}</p>")
-        self.delete_btn.setEnabled(True)
-
-    def delete_selected(self):
-        exp = self.current_experiment()
-        if exp is None:
-            return
-        answer = QMessageBox.question(self, "Удалить запуск",
-                                      f"Удалить запуск #{exp['id']}? Это нельзя отменить.")
+    def delete_checked(self):
+        chosen = self.checked_experiments()
+        ids = ", ".join(f"#{e['id']}" for e in chosen)
+        answer = QMessageBox.question(self, "Удалить запуски",
+                                      f"Удалить {ids}? Это нельзя отменить.")
         if answer != QMessageBox.Yes:
             return
-        try:
-            delete_experiment(exp["id"])
-        except psycopg2.Error as err:
-            QMessageBox.critical(self, "Ошибка БД", str(err))
-            return
-        self.show_status(f"Запуск #{exp['id']} удалён")
+        for exp in chosen:
+            try:
+                delete_experiment(exp["id"])
+            except psycopg2.Error as err:
+                logger.error("Ошибка БД: %s", err)
+                QMessageBox.critical(self, "Ошибка БД", str(err))
+                break
+        self.show_status(f"Удалено: {ids}")
         self.on_refresh()
 
 
 # ===========================================================================
-# Вкладка «Сравнение»
+# Раздел «Настройки» (вместо «Личного кабинета»: входа по паролю у нас нет)
 # ===========================================================================
-class CompareTab(QWidget):
-    def __init__(self):
+class SettingsTab(QWidget):
+    def __init__(self, on_threshold, on_auto, on_scale):
         super().__init__()
         self.setObjectName("page")
         self.setAttribute(Qt.WA_StyledBackground, True)
 
-        title = QLabel("Сравнение моделей")
+        title = QLabel("Настройки")
         title.setObjectName("title")
-        self.chosen_label = QLabel("Выберите запуски на вкладке «История» и нажмите «Сравнить»")
-        self.chosen_label.setObjectName("small")
 
-        self.verdict = QLabel("")
-        self.verdict.setWordWrap(True)
-        self.verdict.hide()
-
-        self.table = QTableWidget(0, 0)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        note = QLabel("Зелёным - лучшее значение в строке. Если тестовая выборка маленькая, "
-                      "разница в 1–2 примера может быть случайной.")
-        note.setObjectName("small")
-        note.setWordWrap(True)
-
-        left = QVBoxLayout()
-        left.addWidget(self.table)
-        left.addWidget(note)
-
-        chart_card = QFrame()
-        chart_card.setObjectName("card")
-        chart_card.setFixedWidth(360)
-        chart_box = QVBoxLayout(chart_card)
-        chart_title = QLabel("Accuracy на графике")
-        chart_title.setStyleSheet("font-weight:600")
-        self.chart = BarChart()
-        chart_box.addWidget(chart_title)
-        chart_box.addWidget(self.chart)
-        chart_box.addStretch()
-
-        row = QHBoxLayout()
-        row.addLayout(left, 1)
-        row.addWidget(chart_card)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(title)
-        layout.addWidget(self.chosen_label)
-        layout.addWidget(self.verdict)
-        layout.addLayout(row)
-
-    def show_experiments(self, experiments):
-        names = [f"#{e['id']} {MODEL_TITLES.get(e['model_name'], e['model_name'])}" for e in experiments]
-        self.chosen_label.setText("Сравниваем: " + ", ".join(names))
-        baseline = experiments[0]["metrics"].get("baseline")
-
-        # Строки - метрики, столбцы - запуски и «Угадывание»
-        self.table.clear()
-        self.table.setRowCount(len(METRIC_ROWS))
-        self.table.setColumnCount(len(experiments) + 1)
-        self.table.setHorizontalHeaderLabels(names + ["Угадывание"])
-        self.table.setVerticalHeaderLabels([f"{title}\n{hint}" for _k, title, hint in METRIC_ROWS])
-
-        for row, (key, _title, _hint) in enumerate(METRIC_ROWS):
-            values = [e["metrics"].get(key) for e in experiments]
-            real = [v for v in values if v is not None and not math.isnan(v)]  # без None и nan
-            best = max(real) if real else None
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(format_metric(value))
-                item.setTextAlignment(Qt.AlignCenter)
-                if value is not None and value == best and len(real) > 1:
-                    item.setForeground(QColor("#86EFAC"))
-                self.table.setItem(row, col, item)
-            # Для простого угадывания честно знаем только accuracy
-            base_text = format_metric(baseline) if key == "accuracy" else "—"
-            base_item = QTableWidgetItem(base_text)
-            base_item.setTextAlignment(Qt.AlignCenter)
-            base_item.setForeground(QColor("#9AA5B4"))
-            self.table.setItem(row, len(experiments), base_item)
-
-        # Вывод простыми словами
-        best_exp = max(experiments, key=lambda e: e["metrics"].get("accuracy") or 0)
-        best_acc = best_exp["metrics"].get("accuracy") or 0
-        text = (f"<span style='color:#A7F3C0'>Вывод</span><br>"
-                f"<b style='font-size:14pt'>Лучше всех - #{best_exp['id']} "
-                f"{MODEL_TITLES.get(best_exp['model_name'], best_exp['model_name'])}</b>: "
-                f"угадывает {best_acc * 100:.0f} из 100.")
-        if baseline is not None:
-            diff = (best_acc - baseline) * 100
-            text += f" Это на {diff:.0f} из 100 лучше простого угадывания." if diff > 0 \
-                else " Но это не лучше простого угадывания."
-        self.verdict.setText(text)
-        self.verdict.setStyleSheet("background:#0F2A1A; border:1px solid #1F5130; "
-                                   "border-radius:10px; padding:14px;")
-        self.verdict.show()
-
-        bars = [(name, e["metrics"].get("accuracy") or 0, "#F97316" if e is best_exp else "#FDBA74")
-                for name, e in zip(names, experiments, strict=True)]
-        if baseline is not None:
-            bars.append(("Угадывание", baseline, "#4B5768"))
-        self.chart.set_bars(bars)
-
-
-# ===========================================================================
-# Вкладка «Личный кабинет»
-# ===========================================================================
-class AccountTab(QWidget):
-    def __init__(self, on_threshold_changed):
-        super().__init__()
-        self.setObjectName("page")
-        self.setAttribute(Qt.WA_StyledBackground, True)
-
-        user = getpass.getuser()  # имя пользователя Windows
-        name = QLabel(user)
-        name.setObjectName("title")
-        since = QLabel("Локальный пользователь")
-        since.setObjectName("small")
-
-        profile = QFrame()
-        profile.setObjectName("card")
-        profile_box = QVBoxLayout(profile)
-        profile_box.addWidget(name)
-        profile_box.addWidget(since)
-
-        # Четыре карточки со статистикой
-        self.runs_label = QLabel()
-        self.best_label = QLabel()
-        self.favorite_label = QLabel()
-        self.better_label = QLabel()
-        stats = QGridLayout()
-        for i, label in enumerate([self.runs_label, self.best_label,
-                                   self.favorite_label, self.better_label]):
-            label.setObjectName("stat")
-            stats.addWidget(label, i // 2, i % 2)
-        self.update_stats([])
-
-        settings = QGroupBox("Настройки")
-        form = QFormLayout(settings)
+        defaults = QGroupBox("Обучение по умолчанию")
+        form = QFormLayout(defaults)
         self.threshold_box = QComboBox()
         self.threshold_box.addItems(["30%", "50%", "70%"])
         self.threshold_box.setCurrentText("50%")
         # "50%" -> 50: срезаем знак процента и превращаем в число
-        self.threshold_box.currentTextChanged.connect(
-            lambda text: on_threshold_changed(int(text.rstrip("%"))))
-        form.addRow("Порог по умолчанию", self.threshold_box)
+        self.threshold_box.currentTextChanged.connect(lambda text: on_threshold(int(text.rstrip("%"))))
+        auto_check = QCheckBox("Подбирать настройки автоматически")
+        auto_check.setChecked(True)
+        auto_check.toggled.connect(on_auto)
+        scale_check = QCheckBox("Приводить числа к одному масштабу")
+        scale_check.setChecked(True)
+        scale_check.toggled.connect(on_scale)
+        form.addRow("Порог уверенности", self.threshold_box)
+        form.addRow(auto_check)
+        form.addRow(scale_check)
 
-        roles = QLabel("Вход по логину и роли пользователей (user / admin) появятся в следующей версии.")
-        roles.setObjectName("hint")
-        roles.setWordWrap(True)
+        links = QGroupBox("Подключения")
+        links_box = QVBoxLayout(links)
+        self.db_label = QLabel("PostgreSQL: проверяем…")
+        self.ai_label = QLabel("")
+        self.ai_label.setWordWrap(True)
+        links_box.addWidget(self.db_label)
+        links_box.addWidget(self.ai_label)
+        self.set_ai_status(0)
 
-        left = QVBoxLayout()
-        left.addWidget(profile)
-        left.addLayout(stats)
-        left.addWidget(settings)
-        left.addWidget(roles)
-        left.addStretch()
+        user = QGroupBox("Пользователь")
+        user_box = QVBoxLayout(user)
+        user_box.addWidget(QLabel(getpass.getuser()))  # имя пользователя Windows
+        note = QLabel("Локальный пользователь. Вход по паролю в этой версии не нужен.")
+        note.setObjectName("hint")
+        user_box.addWidget(note)
+
+        column = QVBoxLayout()
+        column.addWidget(title)
+        column.addWidget(defaults)
+        column.addWidget(links)
+        column.addWidget(user)
+        column.addStretch()
 
         layout = QHBoxLayout(self)
-        layout.addLayout(left, 1)
+        layout.addLayout(column, 1)
         layout.addStretch(1)
 
-    def update_stats(self, experiments):
-        accuracies = [e["metrics"]["accuracy"] for e in experiments if "accuracy" in e["metrics"]]
-        better = sum(1 for e in experiments if compare_with_baseline(e["metrics"])[0] == "лучше угадывания")
-        favorite = Counter(e["model_name"] for e in experiments).most_common(1)  # [(имя, сколько)]
-        self.runs_label.setText(f"Запусков\n{len(experiments)}")
-        self.best_label.setText(f"Лучшая accuracy\n{max(accuracies):.3f}" if accuracies
-                                else "Лучшая accuracy\n—")
-        self.favorite_label.setText(f"Чаще всего\n{MODEL_TITLES.get(favorite[0][0], favorite[0][0])}"
-                                    if favorite else "Чаще всего\n—")
-        self.better_label.setText(f"Лучше угадывания\n{better}")
+    def set_db_status(self, connected):
+        if connected:
+            self.db_label.setText("● PostgreSQL: подключено")
+            self.db_label.setStyleSheet("color:#86EFAC")
+        else:
+            self.db_label.setText("● PostgreSQL: нет связи. Проверьте DB_PARAMS в config.py.")
+            self.db_label.setStyleSheet("color:#FCA5A5")
+
+    def set_ai_status(self, asked):
+        if AI_KEY:
+            self.ai_label.setText(f"● ИИ: ключ указан · осталось вопросов: {AI_DAILY_LIMIT - asked} "
+                                  f"из {AI_DAILY_LIMIT}")
+            self.ai_label.setStyleSheet("color:#86EFAC")
+        else:
+            self.ai_label.setText("● ИИ: ключ не указан. Добавьте AI_KEY в config.py.")
+            self.ai_label.setStyleSheet("color:#FDE68A")
 
 
 # ===========================================================================
@@ -1450,6 +1601,7 @@ class AiWorker(QThread):
         try:
             self.answered.emit(ask_ai(self.messages, self.context))
         except urllib.error.HTTPError as err:  # сервер ответил ошибкой
+            logger.error("Неверный ключ. Проверьте AI_KEY в config.py.: %s", err)
             if err.code == 401:
                 self.failed.emit("Неверный ключ. Проверьте AI_KEY в config.py.")
             else:
@@ -1605,39 +1757,60 @@ class MainWindow(QMainWindow):
         self.resize(1280, 860)
         status = self.statusBar().showMessage  # передаём вкладкам функцию, а не вызываем её
 
-        # ----- вкладки -----
+        # ----- разделы -----
         self.nocode = NoCodeTab(status, on_saved=self.refresh_experiments, on_show_code=self.show_code)
         self.code = CodeTab(status)
         self.ready = ReadyModelsTab(status, get_last_trained=self.last_trained)
         self.train_tab = TrainTab(self.nocode, self.code, self.ready)
-        self.history = HistoryTab(status, on_compare=self.open_compare, on_refresh=self.refresh_experiments)
-        self.compare = CompareTab()
-        self.account = AccountTab(on_threshold_changed=self.nocode.set_default_threshold)
+        self.history = HistoryTab(status, on_refresh=self.refresh_experiments)
         self.docs = DocsTab()
+        self.settings = SettingsTab(on_threshold=self.nocode.set_default_threshold,
+                                    on_auto=self.nocode.set_default_auto,
+                                    on_scale=self.nocode.set_default_scale)
 
-        self.tabs = QTabWidget()
-        self.tabs.setObjectName("main")
-        self.tabs.setAttribute(Qt.WA_StyledBackground, True)  # тёмная полоса под вкладками
-        for widget, title in [(self.train_tab, "Обучение"), (self.history, "История"),
-                              (self.compare, "Сравнение"), (self.account, "Личный кабинет"),
-                              (self.docs, "Документация")]:
-            self.tabs.addTab(widget, title)
+        # QStackedWidget показывает один раздел, меню слева переключает их
+        self.pages = QStackedWidget()
+        for page in (self.train_tab, self.history, self.docs, self.settings):
+            wrapper = page_widget()  # отступы вокруг раздела
+            wrapper_layout = QVBoxLayout(wrapper)
+            wrapper_layout.setContentsMargins(20, 16, 28, 16)
+            wrapper_layout.addWidget(page)
+            self.pages.addWidget(wrapper)
+
+        # ----- меню слева -----
+        sidebar = QFrame()
+        sidebar.setObjectName("sidebar")
+        sidebar.setAttribute(Qt.WA_StyledBackground, True)
+        sidebar.setFixedWidth(210)
+        menu = QVBoxLayout(sidebar)
+        menu.setContentsMargins(12, 16, 12, 12)
         brand = QLabel("ML Studio")
         brand.setObjectName("brand")
+        menu.addWidget(brand)
+        menu.addSpacing(16)
+        self.nav = QButtonGroup(self)  # нажата может быть только одна кнопка меню
+        self.nav_titles = ["Обучение", "История и сравнение", "Документация", "Настройки"]
+        for i, title in enumerate(self.nav_titles):
+            if i == 3:
+                menu.addStretch()  # «Настройки» прижаты к низу, как в дизайне
+            btn = QPushButton(title)
+            btn.setObjectName("navbtn")
+            btn.setCheckable(True)
+            self.nav.addButton(btn, i)
+            menu.addWidget(btn)
         user = QLabel(getpass.getuser())
         user.setObjectName("user")
-        # Подписи слева и справа от вкладок - той же высоты, что полоса вкладок
-        height = self.tabs.tabBar().sizeHint().height()
-        brand.setFixedHeight(height)
-        user.setFixedHeight(height)
-        self.tabs.setCornerWidget(brand, Qt.TopLeftCorner)
-        self.tabs.setCornerWidget(user, Qt.TopRightCorner)
+        menu.addWidget(user)
+        self.nav.button(0).setChecked(True)
+        self.nav.idClicked.connect(self.open_page)
 
-        # ----- центральный виджет: вкладки + слой с кнопкой и панелью ИИ поверх -----
+        # ----- центральный виджет: меню + разделы, поверх - кнопка и панель ИИ -----
         central = page_widget()
-        layout = QVBoxLayout(central)
+        layout = QHBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.tabs)
+        layout.setSpacing(0)
+        layout.addWidget(sidebar)
+        layout.addWidget(self.pages, 1)
         self.setCentralWidget(central)
 
         # Эти три виджета не в layout: мы сами ставим их на место в resizeEvent
@@ -1665,31 +1838,35 @@ class MainWindow(QMainWindow):
     def last_trained(self):
         return self.nocode.last_model, self.nocode.df, self.nocode.target_box.currentText()
 
+    def open_page(self, index):
+        self.nav.button(index).setChecked(True)
+        self.pages.setCurrentIndex(index)
+        if index == 3:  # в «Настройках» показываем свежий счётчик вопросов ИИ
+            self.settings.set_ai_status(self.ai_panel.asked)
+
     def show_code(self, code):
         self.code.set_code(code)
+        self.open_page(0)
         self.train_tab.open_mode(1)
 
-    def open_compare(self, experiments):
-        self.compare.show_experiments(experiments)
-        self.tabs.setCurrentWidget(self.compare)
-
     def refresh_experiments(self):
-        """Перечитывает запуски из БД и обновляет Историю и Личный кабинет."""
+        """Перечитывает запуски из БД и обновляет «Историю» и «Настройки»."""
         try:
             experiments = load_experiments()
         except psycopg2.Error:
             self.db_label.setText("● PostgreSQL: нет связи")
             self.db_label.setStyleSheet("color:#FCA5A5; padding-right:8px")
+            self.settings.set_db_status(connected=False)
             return
         self.db_label.setText("● PostgreSQL")
         self.db_label.setStyleSheet("color:#86EFAC; padding-right:8px")
+        self.settings.set_db_status(connected=True)
         self.history.set_experiments(experiments)
-        self.account.update_stats(experiments)
 
     # ---------- панель ИИ ----------
     def ai_context(self):
         """Короткое описание экрана для ИИ: мало текста - мало токенов."""
-        tab = self.tabs.tabText(self.tabs.currentIndex())
+        tab = self.nav_titles[self.pages.currentIndex()]
         result = self.nocode.metrics_label.text().replace("Для любопытных: ", "") or "модель ещё не обучали"
         return f"вкладка «{tab}»; последний результат: {result}"
 
@@ -1731,4 +1908,3 @@ class MainWindow(QMainWindow):
     def hide_ai_panel(self):
         self.animation.finished.disconnect(self.hide_ai_panel)
         self.ai_panel.hide()
-
