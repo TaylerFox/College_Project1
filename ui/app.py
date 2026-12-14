@@ -21,10 +21,12 @@ import json
 import logging
 import math
 import pickle
+import tempfile
 import traceback
 import types
 import urllib.error
 import urllib.request
+from pathlib import Path
 from string import Template
 
 import joblib
@@ -363,6 +365,7 @@ def make_theme(name, about, bg, side, card, raised, border, text, text2, muted,
         "sel": mix(side, accent, 0.2),          # выбранный пункт меню, отмеченная строка
         "hover": mix(side, text, 0.06),
         "disabled": mix(card, muted, 0.5),
+        "good_strong": mix(good, text, 0.15), "bad_strong": mix(bad, text, 0.2),
         "good": good, "good_bg": mix(card, good, 0.13), "good_bd": mix(card, good, 0.35),
         "good_fg": mix(text, good, 0.45),
         "bad": bad, "bad_bg": mix(card, bad, 0.13), "bad_bd": mix(card, bad, 0.35),
@@ -437,11 +440,6 @@ QLabel#caption { color: $muted; font-size: 9pt; font-weight: 600; }
 QLabel#headline { font-size: 18pt; font-weight: 700; }
 QLabel#title { font-size: 16pt; font-weight: 700; }
 QLabel#stat { background: $raised; border: 1px solid $border; border-radius: 8px; padding: 10px; font-size: 12pt; }
-/* Приглушённые зелёный и красный: видно, где правильно, но не «кислотно» */
-QLabel#good { background: $good_bg; border: 1px solid $good_bd; border-radius: 10px; padding: 12px 14px;
-    color: $good_fg; font-size: 11pt; }
-QLabel#bad { background: $bad_bg; border: 1px solid $bad_bd; border-radius: 10px; padding: 12px 14px;
-    color: $bad_fg; font-size: 11pt; }
 QPushButton { background: $raised; border: 1px solid $border; border-radius: 6px; padding: 8px 12px; }
 QPushButton:hover { border-color: $accent; }
 QPushButton:disabled { color: $disabled; }
@@ -490,12 +488,54 @@ QPushButton#toggle { background: transparent; border: 0; color: $text2; font-wei
     text-align: left; padding: 6px 0; }
 QPushButton#toggle:checked { background: transparent; border: 0; }
 QFrame#actionbar { background: $card; border: 1px solid $accent; border-radius: 10px; }
+QFrame#vsep { background: $border; border: 0; }
+/* Выпадающий список: вместо серого прямоугольника справа - просто стрелка вниз */
+QComboBox { padding: 6px 30px 6px 10px; min-height: 22px; }
+QComboBox:hover { border-color: $muted; }
+QComboBox::drop-down { subcontrol-origin: padding; subcontrol-position: center right;
+    width: 28px; border: 0; background: transparent; }
+QComboBox::down-arrow { image: url("$chevron"); width: 12px; height: 12px; }
+/* Галочки (в настройках и в таблице Истории) - заметная рамка, отмеченная - цвета акцента */
+QCheckBox::indicator, QTableWidget::indicator { width: 16px; height: 16px; border: 1px solid $muted;
+    border-radius: 4px; background: $raised; }
+QCheckBox::indicator:checked, QTableWidget::indicator:checked { background: $accent;
+    border-color: $accent; image: url("$check"); }
+/* Полосы прокрутки в цветах темы: тонкие, без кнопок-стрелок */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: $border; border-radius: 3px; min-height: 30px; }
+QScrollBar::handle:horizontal { background: $border; border-radius: 3px; min-width: 30px; }
+QScrollBar::handle:hover { background: $muted; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 """)
+
+
+ICONS = {
+    "chevron": '<path d="M2 4l4 4 4-4" fill="none" stroke="{c}" stroke-width="1.8" '
+               'stroke-linecap="round" stroke-linejoin="round"/>',
+    "check": '<path d="M2.5 6.2l2.3 2.3 4.7-5" fill="none" stroke="{c}" stroke-width="1.8" '
+             'stroke-linecap="round" stroke-linejoin="round"/>',
+}
+
+
+def icon_file(kind, color):
+    """Рисует маленькую иконку (стрелку или галочку) нужного цвета в SVG-файл и возвращает путь.
+
+    Таблица стилей Qt умеет брать картинку только из файла, поэтому иконки
+    кладём во временную папку - для каждого цвета свой файл.
+    """
+    path = Path(tempfile.gettempdir()) / f"mlstudio_{kind}_{color.lstrip('#')}.svg"
+    if not path.exists():
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">'
+                        + ICONS[kind].format(c=color) + "</svg>", encoding="utf-8")
+    return path.as_posix()  # прямые слэши: Qt не понимает «\\» в url()
 
 
 def make_style():
     """Собирает таблицу стилей из шаблона и текущей палитры T: $bg -> T["bg"] и т. д."""
-    return STYLE_TEMPLATE.substitute(T)
+    return STYLE_TEMPLATE.substitute(T, chevron=icon_file("chevron", T["muted"]),
+                                     check=icon_file("check", T["on_accent"]))
 
 
 STYLE = make_style()  # стиль по умолчанию - его берёт main.py при запуске
@@ -659,17 +699,17 @@ class NoCodeTab(QWidget):
         card.setObjectName("card")
         row = QHBoxLayout(card)
         row.setSpacing(14)
+        row.setAlignment(Qt.AlignTop)
 
-        # 1. Таблица: имя файла и две кнопки
-        self.file_label = QLabel("Файл не выбран")
-        open_btn = QPushButton("Открыть CSV…")
-        open_btn.clicked.connect(self.open_file)
-        example_box = make_example_box(self.load_example)
-        file_buttons = QWidget()
-        buttons = QHBoxLayout(file_buttons)
-        buttons.setContentsMargins(0, 0, 0, 0)
-        buttons.addWidget(open_btn)
-        buttons.addWidget(example_box, 1)
+        # 1. Таблица: один выпадающий список - текущий файл, «Открыть CSV…» и готовые датасеты.
+        #    Так все поля панели одной высоты и стоят на одной линии.
+        self.table_box = QComboBox()
+        self.table_box.addItem("Выберите таблицу…")  # строка 0 - показывает, что загружено
+        self.table_box.addItem("Открыть CSV…", "open")
+        self.table_box.insertSeparator(2)
+        for text, key in EXAMPLES:
+            self.table_box.addItem(text, key)
+        self.table_box.activated.connect(self.pick_table)
 
         # 2. Что угадываем. Если в колонке больше двух значений, ниже появится
         #    вопрос, что считать «1» (выбор значения или порог).
@@ -702,7 +742,10 @@ class NoCodeTab(QWidget):
         train_btn.setObjectName("primary")
         train_btn.clicked.connect(self.train)
 
-        row.addLayout(self.field("Таблица", self.file_label, file_buttons), 3)
+        # Одна высота для всех полей и кнопок панели - тогда они стоят ровно в линию
+        for widget in (self.table_box, self.target_box, self.model_box, self.settings_btn, train_btn):
+            widget.setFixedHeight(40)
+        row.addLayout(self.field("Таблица", self.table_box), 3)
         row.addLayout(self.field("Что угадываем", self.target_box, self.positive_label,
                                  self.positive_box, self.threshold_value_label,
                                  self.threshold_box), 2)
@@ -762,20 +805,25 @@ class NoCodeTab(QWidget):
         number.addWidget(self.sub_label)
         number.addStretch()
 
-        # Две карточки вместо полосы квадратиков: зелёная - где модель права, красная - где ошиблась
+        # Справа от цифры - две строки: где модель права и где ошиблась
         self.good_label = QLabel("")
-        self.good_label.setObjectName("good")
         self.bad_label = QLabel("")
-        self.bad_label.setObjectName("bad")
+        lines = QVBoxLayout()
+        lines.setSpacing(12)
+        lines.addStretch()
         for label in (self.good_label, self.bad_label):
-            label.setTextFormat(Qt.RichText)  # чтобы работал <b> в тексте
-            label.hide()
+            label.setTextFormat(Qt.RichText)  # чтобы работали цвета и <b> в тексте
+            lines.addWidget(label)
+        lines.addStretch()
+        self.separator = QFrame()
+        self.separator.setObjectName("vsep")  # тонкая вертикальная линия между цифрой и строками
+        self.separator.setFixedWidth(1)
+        self.separator.hide()
         top = QHBoxLayout()
-        top.setSpacing(14)
+        top.setSpacing(24)
         top.addLayout(number)
-        top.addSpacing(16)
-        top.addWidget(self.good_label, 1)
-        top.addWidget(self.bad_label, 1)
+        top.addWidget(self.separator)
+        top.addLayout(lines, 1)
 
         self.verdict = QLabel("")
         self.verdict.setWordWrap(True)
@@ -790,7 +838,7 @@ class NoCodeTab(QWidget):
         self.board.setSelectionMode(QAbstractItemView.NoSelection)
         self.board.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.board.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.board.setFixedHeight(4 * 26 + 46)  # 4 строки + заголовок и рамка, без пустого места
+        self.board.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # все 4 строки и так видны
         self.board_note = QLabel("Лучший выбран по оценке кросс-валидации (CV), тест в выборе не участвует.")
         self.board_note.setObjectName("hint")
         self.board_note.setWordWrap(True)
@@ -826,6 +874,7 @@ class NoCodeTab(QWidget):
         actions.addWidget(self.code_btn)
 
         box.addLayout(top)
+        box.addSpacing(16)  # воздух между результатом и таблицей
         box.addWidget(self.board)
         box.addWidget(self.board_note)
         box.addWidget(self.verdict)
@@ -856,6 +905,14 @@ class NoCodeTab(QWidget):
         self.scale_check.setChecked(checked)
 
     # ---------- загрузка данных ----------
+    def pick_table(self, index):
+        key = self.table_box.itemData(index)
+        self.table_box.setCurrentIndex(0)  # в поле всегда видно загруженную таблицу
+        if key == "open":
+            self.open_file()
+        elif key:
+            self.load_example(key, self.table_box.itemText(index).split(" - ")[0])
+
     def open_file(self):
         # getOpenFileName возвращает пару (путь, фильтр); фильтр нам не нужен
         path, _ = QFileDialog.getOpenFileName(self, "Выберите CSV", "", "CSV (*.csv)")
@@ -918,7 +975,8 @@ class NoCodeTab(QWidget):
         self.df = numeric
         self.source = source
         self.table_name = name
-        self.file_label.setText(f"{name} · {len(numeric)} строк · {numeric.shape[1]} числовых столбцов")
+        self.table_box.setItemText(0, f"{name} · {plural(len(numeric), 'строка', 'строки', 'строк')}")
+        self.table_box.setToolTip(f"{numeric.shape[1]} числовых столбцов")
         self.target_box.clear()
         self.target_box.addItems(list(numeric.columns))
         if "Survived" in numeric.columns:
@@ -1096,6 +1154,12 @@ class NoCodeTab(QWidget):
                 if row == 0:
                     item.setForeground(QColor(T["accent_text"]))
                 self.board.setItem(row, col, item)
+        # Высоту считаем по настоящим размерам: на Windows шрифт и строки бывают выше, чем у нас
+        rows_height = sum(self.board.rowHeight(r) for r in range(self.board.rowCount()))
+        header = self.board.horizontalHeader()
+        header_height = max(header.height(), header.sizeHint().height())  # пока не показан, height() бывает 0
+        self.board.setFixedHeight(header_height + rows_height
+                                  + 2 * self.board.frameWidth())
 
     def restyle(self):
         """После смены темы заново показывает последний результат уже новыми цветами."""
@@ -1117,14 +1181,17 @@ class NoCodeTab(QWidget):
 
         self.big_label.setText(f"{correct / total:.0%}")
         self.sub_label.setText(f"угадала {correct} из {total}")
-        self.good_label.setText(
-            f"<b>Угадала {correct} из {total}</b><br>"
-            f"класс 1: {int(tp)} &nbsp;·&nbsp; класс 0: {int(tn)}")
-        self.bad_label.setText(
-            f"<b>Ошиблась {total - correct} из {total}</b><br>"
-            f"пропустила класс 1: {int(fn)} &nbsp;·&nbsp; лишний класс 1: {int(fp)}")
-        self.good_label.show()
-        self.bad_label.show()
+        line = ('<span style="color:{dot}">●</span>&nbsp; <b style="color:{strong}; font-size:12pt">{title}</b>'
+                '&nbsp;&nbsp;<span style="color:{small}">{details}</span>')
+        self.good_label.setText(line.format(
+            dot=T["good"], strong=T["good_strong"], small=T["text2"],
+            title=f"Угадала {correct} из {total}", details=f"класс 1: {int(tp)} · класс 0: {int(tn)}"))
+        # fp - сказала «1», а там 0; fn - сказала «0», а там 1
+        self.bad_label.setText(line.format(
+            dot=T["bad"], strong=T["bad_strong"], small=T["text2"],
+            title=f"Ошиблась {total - correct} из {total}",
+            details=f"лишний класс 1: {int(fp)} · лишний класс 0: {int(fn)}"))
+        self.separator.show()
 
         # Разницу с угадыванием считаем в примерах - так понятнее, чем 0.027
         guessed = round(baseline * total)  # сколько угадало бы «всем самый частый класс»
