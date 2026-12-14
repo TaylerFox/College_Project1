@@ -94,6 +94,37 @@ logger = logging.getLogger(__name__)
 
 TITANIC_URL = "https://raw.githubusercontent.com/pandas-dev/pandas/main/doc/data/titanic.csv"
 
+# Готовые наборы данных для выпадающего списка: (текст в списке, ключ).
+# Титаник скачивается по ссылке, остальные отдаёт load_example(ключ) из logic/core.py.
+EXAMPLES = [
+    ("Титаник - выживет ли пассажир", "titanic"),
+    ("Рак груди - опухоль доброкачественная?", "breast_cancer"),
+    ("Ирисы - вид цветка (3 класса)", "iris"),
+    ("Вино - сорт вина (3 класса)", "wine"),
+    ("Цифры - рукописная цифра 0–9", "digits"),
+    ("Диабет - насколько болезнь усилится за год", "diabetes"),
+    ("Жильё Калифорнии - цена дома (нужен интернет, 20 000 строк)", "california_housing"),
+]
+EXAMPLE_HINT = "Готовые датасеты…"
+
+
+def make_example_box(on_pick):
+    """Выпадающий список примеров. on_pick(ключ, название) вызывается при выборе."""
+    box = QComboBox()
+    box.addItem(EXAMPLE_HINT)  # первая строка - подсказка, а не датасет
+    for text, key in EXAMPLES:
+        box.addItem(text, key)
+
+    def picked(index):
+        if index == 0:
+            return
+        on_pick(box.itemData(index), box.itemText(index).split(" - ")[0])
+        box.setCurrentIndex(0)  # возвращаем подсказку, чтобы тот же пример можно было выбрать снова
+
+    # activated срабатывает только когда выбирает человек, а не когда код меняет индекс
+    box.activated.connect(picked)
+    return box
+
 # ---------------------------------------------------------------------------
 # Настройки ИИ. Значения берутся из config.py, которого нет в git.
 # getattr(модуль, "имя", значение_по_умолчанию) не падает, если в config.py
@@ -497,6 +528,9 @@ class NoCodeTab(QWidget):
         self.last_name = None     # её имя для БД
         self.auto_results = []    # результаты автопоиска: все 4 способа
         self.table_name = ""
+        self.example_key = None   # ключ встроенного примера sklearn, если таблица оттуда
+        self.last_positive = None  # что считали «1» при последнем обучении
+        self.last_cut = None       # или порог, если колонка числовая
         self.on_data_changed = None  # главное окно подставит сюда функцию раздела «Данные»
         self.feature_values = None  # обучающие признаки - для прогноза на своём примере
 
@@ -530,13 +564,12 @@ class NoCodeTab(QWidget):
         self.file_label = QLabel("Файл не выбран")
         open_btn = QPushButton("Открыть CSV…")
         open_btn.clicked.connect(self.open_file)
-        example_btn = QPushButton("Пример: Титаник")
-        example_btn.clicked.connect(lambda: self.load_table(TITANIC_URL, "titanic.csv"))
+        example_box = make_example_box(self.load_example)
         file_buttons = QWidget()
         buttons = QHBoxLayout(file_buttons)
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.addWidget(open_btn)
-        buttons.addWidget(example_btn)
+        buttons.addWidget(example_box, 1)
 
         # 2. Что угадываем. Если в колонке больше двух значений, ниже появится
         #    вопрос, что считать «1» (выбор значения или порог).
@@ -744,6 +777,7 @@ class NoCodeTab(QWidget):
             self.load_table(path, path.split("/")[-1])
 
     def load_table(self, path, name):
+        """Таблица из файла или по ссылке (CSV)."""
         try:
             df = load_data(path)
         # load_data пробрасывает FileNotFoundError / PermissionError (это OSError)
@@ -753,24 +787,58 @@ class NoCodeTab(QWidget):
             logger.error("Не удалось загрузить: %s", err)
             QMessageBox.warning(self, "Не удалось загрузить", str(err))
             return
+        self.example_key = None  # это не встроенный пример sklearn
+        self.use_table(df, path, name)
 
+    def load_example(self, key, name):
+        """Пример из выпадающего списка: Титаник по ссылке, остальные - из sklearn."""
+        if key == "titanic":
+            self.load_table(TITANIC_URL, "titanic.csv")
+            return
+        try:
+            # Импорт здесь, а не наверху: пока функции нет в core.py, остальное приложение работает
+            from logic.core import load_example
+        except ImportError:
+            QMessageBox.information(self, "Нужна функция в logic/core.py",
+                                    "Чтобы открыть встроенные датасеты sklearn, добавьте в logic/core.py "
+                                    "функцию load_example(name) - она возвращает DataFrame, где ответ "
+                                    "лежит в колонке «target».")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # «Жильё Калифорнии» скачивается пару секунд
+        try:
+            df = load_example(key)
+        # Нет интернета - OSError, неизвестное имя или битые данные - ValueError / KeyError
+        except (OSError, ValueError, KeyError) as err:
+            logger.error("Не удалось загрузить пример %s: %s", key, err)
+            QMessageBox.warning(self, "Не удалось загрузить", str(err))
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.example_key = key
+        self.use_table(df, key, name)
+
+    def use_table(self, df, source, name):
+        """Общая часть для файла и примера: оставляем числа и показываем таблицу."""
         numeric = df.select_dtypes(include="number")  # модели понимают только числа
-        # Столбец, где все значения разные (например, PassengerId), - это номер строки,
-        # а не признак. Он только мешает модели.
-        id_columns = [col for col in numeric.columns if numeric[col].nunique() == len(numeric)]
+        # Целый столбец, где все значения разные (например, PassengerId), - это номер строки,
+        # а не признак. Дробные столбцы (рост, цена) не трогаем: там совпадения просто редки.
+        id_columns = [col for col in numeric.columns
+                      if pd.api.types.is_integer_dtype(numeric[col]) and numeric[col].nunique() == len(numeric)]
         numeric = numeric.drop(columns=id_columns)
         if numeric.shape[1] < 2:
             QMessageBox.warning(self, "Мало данных", "Нужно хотя бы два числовых столбца.")
             return
 
         self.df = numeric
-        self.source = path
+        self.source = source
         self.table_name = name
         self.file_label.setText(f"{name} · {len(numeric)} строк · {numeric.shape[1]} числовых столбцов")
         self.target_box.clear()
         self.target_box.addItems(list(numeric.columns))
         if "Survived" in numeric.columns:
             self.target_box.setCurrentText("Survived")
+        elif "target" in numeric.columns:  # так называют ответ датасеты sklearn
+            self.target_box.setCurrentText("target")
         else:
             self.target_box.setCurrentIndex(numeric.shape[1] - 1)  # последний столбец
 
@@ -845,6 +913,7 @@ class NoCodeTab(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.show_status("Ищем лучший способ…" if auto else "Обучаем…")
         QApplication.processEvents()  # чтобы надпись успела появиться
+        self.last_positive, self.last_cut = positive, cut  # нужны «Показать код»
         try:
             data = make_binary_target(self.df, target, positive=positive, threshold=cut)
             x_train, x_test, y_train, y_test = split_data(data, target)
@@ -1043,13 +1112,19 @@ class NoCodeTab(QWidget):
         class_name = import_line.split()[-1]
         columns = list(self.df.columns)
         steps = f"StandardScaler(), {class_name}()" if self.scale_check.isChecked() else f"{class_name}()"
+        if self.example_key:  # пример из sklearn - в скрипте грузим его так же
+            loader, load_line = "load_example", f"df = load_example({self.example_key!r})\n"
+        else:
+            loader, load_line = "load_data", f"df = load_data({self.source!r})\n"
         code = (
-            "from logic.core import load_data, split_data, grid_search, threshold_report\n"
+            f"from logic.core import {loader}, make_binary_target, split_data, grid_search, threshold_report\n"
             "from sklearn.pipeline import make_pipeline\n"
             "from sklearn.preprocessing import StandardScaler\n"
             f"{import_line}\n\n"
-            f"df = load_data({self.source!r})\n"
+            f"{load_line}"
             f"df = df[{columns!r}]\n"
+            f"df = make_binary_target(df, {self.target_box.currentText()!r}, "
+            f"positive={self.last_positive!r}, threshold={self.last_cut!r})\n"
             f"x_train, x_test, y_train, y_test = split_data(df, {self.target_box.currentText()!r})\n\n"
             f"pipe = make_pipeline({steps})\n"
         )
@@ -1498,13 +1573,12 @@ class DataTab(QWidget):
         title.setObjectName("title")
         open_btn = QPushButton("Открыть CSV…")
         open_btn.clicked.connect(on_open)
-        example_btn = QPushButton("Пример: Титаник")
-        example_btn.clicked.connect(on_example)
+        example_box = make_example_box(on_example)
         top = QHBoxLayout()
         top.addWidget(title)
         top.addStretch()
         top.addWidget(open_btn)
-        top.addWidget(example_btn)
+        top.addWidget(example_box)
 
         self.summary = QLabel("Таблица ещё не загружена")
         self.summary.setObjectName("small")
@@ -2213,7 +2287,7 @@ class MainWindow(QMainWindow):
         self.train_tab = TrainTab(self.nocode, self.code, self.ready)
         self.history = HistoryTab(status, on_refresh=self.refresh_experiments)
         self.data = DataTab(on_open=self.nocode.open_file,
-                            on_example=lambda: self.nocode.load_table(TITANIC_URL, "titanic.csv"),
+                            on_example=self.nocode.load_example,
                             on_go_train=lambda: self.open_page(1))
         self.nocode.on_data_changed = self.data.show_data  # загрузили таблицу - «Данные» обновятся
         self.docs = DocsTab()
