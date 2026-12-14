@@ -5,6 +5,15 @@ from sklearn import metrics
 from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.datasets import (
+    load_breast_cancer,
+    load_diabetes,
+    load_digits,
+    load_iris,
+    load_wine,
+    fetch_california_housing
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -243,3 +252,21 @@ def find_best_model(candidates, x_train, y_train):
 def predict_one(model, values):
     row = pd.DataFrame([values])  # одна строка с теми же колонками, что при обучении
     return float(model.predict_proba(row)[0][1])
+
+
+def load_example(name):
+    match name:
+        case "iris":
+            return load_iris(as_frame=True).frame
+        case "digits":
+            return load_digits(as_frame=True).frame
+        case "breast_cancer":
+            return load_breast_cancer(as_frame=True).frame
+        case "diabetes":
+            return load_diabetes(as_frame=True).frame
+        case "wine":
+            return load_wine(as_frame=True).frame
+        case "california_housing":
+            return fetch_california_housing(as_frame=True).frame
+        case _:
+            raise ValueError(f"Неизвестный датасет: {name}")

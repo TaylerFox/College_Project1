@@ -25,6 +25,7 @@ import traceback
 import types
 import urllib.error
 import urllib.request
+from string import Template
 
 import joblib
 import pandas as pd
@@ -33,11 +34,22 @@ from PyQt5.QtCore import (
     QEasingCurve,
     QPoint,
     QPropertyAnimation,
+    QSettings,
+    QSize,
     Qt,
     QThread,
     pyqtSignal,
 )
-from PyQt5.QtGui import QColor, QFont, QKeySequence, QPainter, QPolygon, QRegion
+from PyQt5.QtGui import (
+    QColor,
+    QFont,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+    QPolygon,
+    QRegion,
+)
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -106,6 +118,15 @@ EXAMPLES = [
     ("Жильё Калифорнии - цена дома (нужен интернет, 20 000 строк)", "california_housing"),
 ]
 EXAMPLE_HINT = "Готовые датасеты…"
+
+
+def ask_yes_no(parent, title, text):
+    """Вопрос с кнопками «Да» и «Нет». Стандартный QMessageBox.question пишет Yes / No."""
+    box = QMessageBox(QMessageBox.Question, title, text, parent=parent)
+    yes = box.addButton("Да", QMessageBox.YesRole)
+    box.addButton("Нет", QMessageBox.NoRole)
+    box.exec_()
+    return box.clickedButton() is yes  # True, только если нажали «Да»
 
 
 def make_example_box(on_pick):
@@ -235,12 +256,12 @@ DOCS = {
 логика в <code>logic/core.py</code>, работа с базой в <code>database/db.py</code>.</p>""",
 
     "Логистическая регрессия": """
-<h2>Логистическая регрессия <span style="color:#FDBA74">- «Простой»</span></h2>
+<h2>Логистическая регрессия <span style="color:{accent_text}">- «Простой»</span></h2>
 <p>Модель считает для каждого примера вероятность от 0 до 1. Если вероятность выше порога,
 ответ - «1». Каждый признак получает вес: чем он больше, тем сильнее влияет на ответ.</p>
-<p><b style="color:#A7F3C0">Когда брать:</b> нужен быстрый первый результат, важно объяснить ответ,
+<p><b style="color:{good_fg}">Когда брать:</b> нужен быстрый первый результат, важно объяснить ответ,
 данных немного.</p>
-<p><b style="color:#FDBA74">Когда не стоит:</b> связь признаков с ответом сложная,
+<p><b style="color:{accent_text}">Когда не стоит:</b> связь признаков с ответом сложная,
 не «чем больше, тем лучше».</p>
 <p><b>Настройка C.</b> Маленькое C - модель осторожная и простая. Большое C - модель подгоняется
 под данные и может их запомнить вместо того, чтобы учиться.</p>""",
@@ -249,8 +270,8 @@ DOCS = {
 <h2>По соседям (KNN)</h2>
 <p>Чтобы ответить про новый пример, модель ищет k самых похожих примеров из обучающей таблицы
 и отвечает так, как ответило большинство из них.</p>
-<p><b style="color:#A7F3C0">Когда брать:</b> похожие объекты обычно в одном классе.</p>
-<p><b style="color:#FDBA74">Когда не стоит:</b> данных очень много (поиск соседей медленный)
+<p><b style="color:{good_fg}">Когда брать:</b> похожие объекты обычно в одном классе.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> данных очень много (поиск соседей медленный)
 или признаки в разных масштабах без масштабирования.</p>
 <p><b>Настройка n_neighbors</b> - сколько соседей спрашивать. Мало - модель нервная,
 много - слишком усредняет.</p>""",
@@ -259,8 +280,8 @@ DOCS = {
 <h2>Дерево решений</h2>
 <p>Модель задаёт цепочку вопросов «да / нет», например «Класс билета = 3?», «Возраст &lt; 10?»,
 и по ответам приходит к решению.</p>
-<p><b style="color:#A7F3C0">Когда брать:</b> хочется увидеть понятные правила «если… то…».</p>
-<p><b style="color:#FDBA74">Когда не стоит:</b> глубокое дерево легко запоминает обучающие данные
+<p><b style="color:{good_fg}">Когда брать:</b> хочется увидеть понятные правила «если… то…».</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> глубокое дерево легко запоминает обучающие данные
 (переобучение).</p>
 <p><b>Настройка max_depth</b> - сколько вопросов подряд можно задать.</p>""",
 
@@ -268,8 +289,8 @@ DOCS = {
 <h2>Случайный лес</h2>
 <p>Много деревьев, каждое учится на немного разных данных. Ответ - то, за что проголосовало
 большинство деревьев.</p>
-<p><b style="color:#A7F3C0">Когда брать:</b> нужна точность выше, чем у одного дерева.</p>
-<p><b style="color:#FDBA74">Когда не стоит:</b> нужно простое объяснение каждого ответа.</p>
+<p><b style="color:{good_fg}">Когда брать:</b> нужна точность выше, чем у одного дерева.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> нужно простое объяснение каждого ответа.</p>
 <p><b>Настройка n_estimators</b> - сколько деревьев в лесу.</p>""",
 
     "Метрики": """
@@ -304,7 +325,7 @@ DOCS = {
 
     "Какую модель выбрать": """
 <h2>Какую модель выбрать</h2>
-<table border="1" cellpadding="8" cellspacing="0" style="border-color:#232B36">
+<table border="1" cellpadding="8" cellspacing="0" style="border-color:{border}">
 <tr><th>Способ</th><th>Скорость</th><th>Понятность</th><th>Хорошо подходит, когда…</th></tr>
 <tr><td>Простой</td><td>быстро</td><td>высокая</td><td>нужен базовый результат и объяснение</td></tr>
 <tr><td>По соседям</td><td>медленно на больших данных</td><td>средняя</td>
@@ -315,63 +336,170 @@ DOCS = {
 }
 
 # Стили, как CSS. objectName (#имя) позволяет красить отдельные виджеты.
-STYLE = """
-QWidget { color: #E6EAF0; font-family: "Segoe UI"; font-size: 10pt; }
-QMainWindow, QWidget#page { background: #11161D; }
-QLabel#brand { color: #F97316; font-weight: 700; font-size: 12pt; padding: 0 12px; }
-QLabel#user { color: #9AA5B4; font-size: 9pt; padding: 6px 12px 0 12px; }
-QGroupBox, QFrame#card { background: #161C25; border: 1px solid #232B36; border-radius: 10px; }
+# ===========================================================================
+# Темы оформления: палитры, из которых собирается стиль всего приложения
+# ===========================================================================
+def mix(color_a, color_b, part):
+    """Смешивает два цвета: part=0 - первый, part=1 - второй, 0.3 - на 30% ближе ко второму."""
+    a = [int(color_a[i:i + 2], 16) for i in (1, 3, 5)]  # "#1E1E1E" -> [30, 30, 30]
+    b = [int(color_b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * part):02X}" for x, y in zip(a, b, strict=True))
+
+
+def make_theme(name, about, bg, side, card, raised, border, text, text2, muted,
+               accent, on_accent, accent_text, good, bad):
+    """Из 13 основных цветов досчитывает остальные оттенки, чтобы не задавать их вручную.
+
+    Фон - самый тёмный, карточки светлее, поля ввода ещё светлее:
+    в тёмной теме «выше» значит «светлее», иначе блоки выглядят как дыры.
+    """
+    warn = "#E3B341"
+    return {
+        "name": name, "about": about,
+        "bg": bg, "side": side, "card": card, "raised": raised, "border": border,
+        "text": text, "text2": text2, "muted": muted,
+        "accent": accent, "on_accent": on_accent, "accent_text": accent_text,
+        "accent_hover": mix(accent, text, 0.18),
+        "sel": mix(side, accent, 0.2),          # выбранный пункт меню, отмеченная строка
+        "hover": mix(side, text, 0.06),
+        "disabled": mix(card, muted, 0.5),
+        "good": good, "good_bg": mix(card, good, 0.13), "good_bd": mix(card, good, 0.35),
+        "good_fg": mix(text, good, 0.45),
+        "bad": bad, "bad_bg": mix(card, bad, 0.13), "bad_bd": mix(card, bad, 0.35),
+        "bad_fg": mix(text, bad, 0.45),
+        "warn_bg": mix(card, warn, 0.13), "warn_bd": mix(card, warn, 0.35), "warn_fg": mix(text, warn, 0.45),
+        "other": mix(card, text2, 0.55),        # «не лучший» столбик на графике
+    }
+
+
+# Ключ -> палитра. Первые четыре - по мотивам известных приложений,
+# дальше - популярные темы для редакторов кода и две свои.
+THEMES = {
+    "neon": make_theme("Ночной неон", "почти чёрный фон и сочный зелёный, как в музыкальных плеерах",
+                       "#121212", "#000000", "#1E1E1E", "#2A2A2A", "#333333", "#FFFFFF", "#D2D2D2",
+                       "#A7A7A7", "#1ED760", "#000000", "#1ED760", "#1ED760", "#F15E6C"),
+    "graphite": make_theme("Полночный графит", "серо-синий графит и спокойный синий",
+                           "#22272E", "#1C2128", "#2D333B", "#373E47", "#444C56", "#ADBAC7", "#C5D1DE",
+                           "#96A2B0", "#316DCA", "#FFFFFF", "#6CB6FF", "#57AB5A", "#E5534B"),
+    "cosmos": make_theme("Тихий космос", "нейтральный чёрный и один фиолетовый акцент",
+                         "#111113", "#0B0B0D", "#1A1A1E", "#232328", "#2E2E35", "#EDEDF0", "#C9C9D1",
+                         "#8E8E99", "#5E6AD2", "#FFFFFF", "#9BA3F0", "#4CB782", "#EB5757"),
+    "blue_hour": make_theme("Синий час", "мягкий серый для долгой работы и сине-фиолетовый",
+                            "#313338", "#2B2D31", "#383A40", "#41434A", "#4E5058", "#F2F3F5", "#DBDEE1",
+                            "#B5BAC1", "#5865F2", "#FFFFFF", "#A4ACF8", "#23A55A", "#F23F43"),
+    "polar": make_theme("Полярная ночь", "холодный северный серо-синий и ледяной голубой",
+                        "#2E3440", "#272C36", "#3B4252", "#434C5E", "#4C566A", "#ECEFF4", "#D8DEE9",
+                        "#AEB7C7", "#88C0D0", "#2E3440", "#88C0D0", "#A3BE8C", "#BF616A"),
+    "count": make_theme("Граф Дракула", "фиолетовые сумерки и неоновая сирень",
+                        "#282A36", "#21222C", "#343746", "#3E4154", "#4D5066", "#F8F8F2", "#E0E0DA",
+                        "#B4B9D4", "#BD93F9", "#21222C", "#BD93F9", "#50FA7B", "#FF5555"),
+    "mocha": make_theme("Лавандовый мокко", "пастельная лаванда на мягком тёмно-синем",
+                        "#1E1E2E", "#181825", "#313244", "#3A3B50", "#45475A", "#CDD6F4", "#BAC2DE",
+                        "#A6ADC8", "#CBA6F7", "#1E1E2E", "#CBA6F7", "#A6E3A1", "#F38BA8"),
+    "vinyl": make_theme("Ретро-винил", "тёплый коричнево-серый и жёлтый, как старая пластинка",
+                        "#282828", "#1D2021", "#32302F", "#3C3836", "#504945", "#EBDBB2", "#D5C4A1",
+                        "#BDAE93", "#FABD2F", "#282828", "#FABD2F", "#B8BB26", "#FB4934"),
+    "fireplace": make_theme("Кофейня у камина", "кофейный фон и кирпично-красный",
+                            "#1B1615", "#141011", "#262019", "#30281F", "#4A3B37", "#F3EDEA", "#D9CFCA",
+                            "#B5A8A3", "#B5452E", "#FFFFFF", "#E8806A", "#7FBF8E", "#E27A6E"),
+    "taiga": make_theme("Мятная тайга", "глубокий зелёно-серый и свежая мята",
+                        "#141C19", "#0F1513", "#1C2622", "#24302B", "#33423B", "#E8F0EC", "#C8D6CF",
+                        "#9FB3A9", "#4FD1A1", "#0F1513", "#6EE0B5", "#6EE0B5", "#F08A7E"),
+}
+DEFAULT_THEME = "neon"
+T = dict(THEMES[DEFAULT_THEME])  # текущая палитра; виджеты берут цвета отсюда
+
+
+def set_theme(key):
+    """Меняет текущую палитру. Стиль окна потом пересобирается через make_style()."""
+    T.clear()
+    T.update(THEMES.get(key, THEMES[DEFAULT_THEME]))  # неизвестный ключ - тема по умолчанию
+
+
+def themed(html):
+    """Подставляет цвета текущей темы в готовый HTML (статьи Документации)."""
+    for key in ("accent_text", "good_fg", "border"):
+        html = html.replace("{" + key + "}", T[key])
+    return html
+
+
+STYLE_TEMPLATE = Template("""
+QWidget { color: $text; font-family: "Segoe UI"; font-size: 10pt; }
+QMainWindow, QWidget#page { background: $bg; }
+QLabel#brand { color: $accent_text; font-weight: 700; font-size: 12pt; padding: 0 12px; }
+QLabel#user { color: $muted; font-size: 9pt; padding: 6px 12px 0 12px; }
+QGroupBox, QFrame#card { background: $card; border: 1px solid $border; border-radius: 10px; }
 QGroupBox { margin-top: 14px; padding: 18px 12px 12px 12px; font-weight: 600; }
-QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: #F97316; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: $accent_text; }
 QLabel { background: transparent; }
-QLabel#hint, QLabel#small { color: #9AA5B4; font-size: 9pt; }
-QLabel#caption { color: #9AA5B4; font-size: 9pt; font-weight: 600; }
+QLabel#hint, QLabel#small { color: $muted; font-size: 9pt; }
+QLabel#caption { color: $muted; font-size: 9pt; font-weight: 600; }
 QLabel#headline { font-size: 18pt; font-weight: 700; }
 QLabel#title { font-size: 16pt; font-weight: 700; }
-QLabel#stat { background: #0B0F14; border: 1px solid #232B36; border-radius: 8px; padding: 10px; font-size: 12pt; }
-QPushButton { background: #232B36; border: 1px solid #364152; border-radius: 6px; padding: 8px 12px; }
-QPushButton:hover { border-color: #F97316; }
-QPushButton:disabled { color: #5B6472; }
-QPushButton:checked { background: #2A1A0E; border: 2px solid #F97316; }
-QPushButton#primary { background: #F97316; color: #1A0E04; font-weight: 700; border: 0; padding: 12px; }
-QPushButton#danger { background: transparent; color: #FCA5A5; border: 1px solid #7F1D1D; }
-QPushButton#link { background: transparent; border: 0; color: #FDBA74; text-decoration: underline; }
-QPushButton#segment { background: #161C25; color: #C3CBD6; border: 1px solid #364152; border-radius: 16px; padding: 8px 18px; }
-QPushButton#segment:checked { background: #F97316; color: #1A0E04; border: 1px solid #F97316; }
+QLabel#stat { background: $raised; border: 1px solid $border; border-radius: 8px; padding: 10px; font-size: 12pt; }
+/* Приглушённые зелёный и красный: видно, где правильно, но не «кислотно» */
+QLabel#good { background: $good_bg; border: 1px solid $good_bd; border-radius: 10px; padding: 12px 14px;
+    color: $good_fg; font-size: 11pt; }
+QLabel#bad { background: $bad_bg; border: 1px solid $bad_bd; border-radius: 10px; padding: 12px 14px;
+    color: $bad_fg; font-size: 11pt; }
+QPushButton { background: $raised; border: 1px solid $border; border-radius: 6px; padding: 8px 12px; }
+QPushButton:hover { border-color: $accent; }
+QPushButton:disabled { color: $disabled; }
+QPushButton:checked { background: $sel; border: 2px solid $accent; }
+QPushButton#primary { background: $accent; color: $on_accent; font-weight: 700; border: 0; padding: 12px; }
+QPushButton#primary:hover { background: $accent_hover; }
+QPushButton#primary:disabled { background: $raised; color: $disabled; }
+QPushButton#danger { background: transparent; color: $bad_fg; border: 1px solid $bad_bd; }
+QPushButton#link { background: transparent; border: 0; color: $accent_text; text-decoration: underline; }
+QPushButton#segment { background: $card; color: $text2; border: 1px solid $border; border-radius: 16px; padding: 8px 18px; }
+QPushButton#segment:checked { background: $accent; color: $on_accent; border: 1px solid $accent; }
 QComboBox, QPlainTextEdit, QListWidget, QLineEdit, QDoubleSpinBox {
-    background: #0B0F14; border: 1px solid #364152; border-radius: 6px; padding: 6px; }
+    background: $raised; border: 1px solid $border; border-radius: 6px; padding: 6px; }
 QPlainTextEdit#mono, QListWidget#mono { font-family: Consolas, monospace; }
 QListWidget#nav { background: transparent; border: 0; }
 QListWidget#nav::item { padding: 8px; border-radius: 6px; }
-QListWidget#nav::item:selected { background: #232B36; color: #FFFFFF; }
-QTableWidget { background: #161C25; border: 1px solid #232B36; border-radius: 10px; gridline-color: #232B36; }
-QTableWidget::item:selected { background: #2A1A0E; color: #FFFFFF; }
-QHeaderView, QTableCornerButton::section { background: #0B0F14; border: 0; }
-QHeaderView::section { background: #0B0F14; color: #9AA5B4; border: 0; border-bottom: 1px solid #232B36; padding: 8px; }
-QTextBrowser { background: #161C25; border: 1px solid #232B36; border-radius: 10px; padding: 12px; }
-QProgressBar { background: #0B0F14; border: 0; border-radius: 5px; max-height: 10px; }
-QProgressBar::chunk { background: #4ADE80; border-radius: 5px; }
-QFrame#aipanel { background: #161C25; border-left: 1px solid #364152; }
-QStatusBar { background: #0B0F14; color: #9AA5B4; }
-QSlider::groove:horizontal { height: 4px; background: #364152; border-radius: 2px; }
-QSlider::sub-page:horizontal { background: #F97316; border-radius: 2px; }
-QSlider::handle:horizontal { background: #F97316; width: 16px; margin: -6px 0; border-radius: 8px; }
+QListWidget#nav::item:selected { background: $sel; color: $text; }
+QTableWidget { background: $card; border: 1px solid $border; border-radius: 10px; gridline-color: $border; }
+QTableWidget::item:selected { background: $sel; color: $text; }
+QHeaderView, QTableCornerButton::section { background: $raised; border: 0; }
+QHeaderView::section { background: $raised; color: $muted; border: 0; border-bottom: 1px solid $border; padding: 8px; }
+QTextBrowser { background: $card; border: 1px solid $border; border-radius: 10px; padding: 12px; }
+QProgressBar { background: $raised; border: 0; border-radius: 5px; max-height: 10px; }
+QProgressBar::chunk { background: $good; border-radius: 5px; }
+QFrame#aipanel { background: $card; border-left: 1px solid $border; }
+QStatusBar { background: $side; color: $muted; }
+QSlider::groove:horizontal { height: 4px; background: $border; border-radius: 2px; }
+QSlider::sub-page:horizontal { background: $accent; border-radius: 2px; }
+QSlider::handle:horizontal { background: $accent; width: 16px; margin: -6px 0; border-radius: 8px; }
+/* Окна сообщений (QMessageBox): по умолчанию Windows рисует их светлыми */
+QMessageBox, QDialog { background: $card; }
+QMessageBox QLabel { color: $text; font-size: 10pt; }
+QMessageBox QPushButton { min-width: 80px; }
 /* Выпадающий список у QComboBox: без этого Qt рисует его белым, а текст у нас светлый */
-QComboBox QAbstractItemView { background: #0B0F14; color: #E6EAF0; border: 1px solid #364152;
-    outline: 0; padding: 4px; selection-background-color: #F97316; selection-color: #1A0E04; }
+QComboBox QAbstractItemView { background: $raised; color: $text; border: 1px solid $border;
+    outline: 0; padding: 4px; selection-background-color: $accent; selection-color: $on_accent; }
 QComboBox QAbstractItemView::item { min-height: 30px; padding: 0 8px; }
-QFrame#sidebar { background: #0B0F14; border-right: 1px solid #232B36; }
-QPushButton#navbtn { background: transparent; border: 0; border-radius: 8px; color: #C3CBD6;
+QFrame#sidebar { background: $side; border-right: 1px solid $border; }
+QPushButton#navbtn { background: transparent; border: 0; border-radius: 8px; color: $text2;
     text-align: left; padding: 10px 12px; }
-QPushButton#navbtn:hover { background: #161C25; }
-QPushButton#navbtn:checked { background: #2A1A0E; border: 0; color: #FFFFFF; font-weight: 600; }
-QLabel#bignum { color: #F97316; font-size: 40pt; font-weight: 700; }
-QLabel#field { color: #9AA5B4; font-size: 9pt; }
-QPushButton#toggle { background: transparent; border: 0; color: #C3CBD6; font-weight: 600;
+QPushButton#navbtn:hover { background: $hover; }
+QPushButton#navbtn:checked { background: $sel; border: 0; color: $text; font-weight: 600; }
+QLabel#bignum { color: $accent_text; font-size: 40pt; font-weight: 700; }
+QLabel#field { color: $muted; font-size: 9pt; }
+QPushButton#toggle { background: transparent; border: 0; color: $text2; font-weight: 600;
     text-align: left; padding: 6px 0; }
 QPushButton#toggle:checked { background: transparent; border: 0; }
-QFrame#actionbar { background: #161C25; border: 1px solid #F97316; border-radius: 10px; }
-"""
+QFrame#actionbar { background: $card; border: 1px solid $accent; border-radius: 10px; }
+""")
+
+
+def make_style():
+    """Собирает таблицу стилей из шаблона и текущей палитры T: $bg -> T["bg"] и т. д."""
+    return STYLE_TEMPLATE.substitute(T)
+
+
+STYLE = make_style()  # стиль по умолчанию - его берёт main.py при запуске
+
 
 
 def page_widget():
@@ -394,46 +522,17 @@ def compare_with_baseline(metrics):
     accuracy = metrics.get("accuracy")
     baseline = metrics.get("baseline")
     if accuracy is None or baseline is None:
-        return "—", "#9AA5B4"
+        return "—", T["muted"]
     if accuracy > baseline + 0.001:
-        return "лучше угадывания", "#86EFAC"
+        return "лучше угадывания", T["good_fg"]
     if accuracy < baseline - 0.001:
-        return "хуже угадывания", "#FCA5A5"
-    return "как угадывание", "#FDE68A"
+        return "хуже угадывания", T["bad_fg"]
+    return "как угадывание", T["warn_fg"]
 
 
 # ===========================================================================
 # Рисованные виджеты
 # ===========================================================================
-class DotsWidget(QWidget):
-    """Рисует квадратики: зелёный - модель угадала, оранжевый - ошиблась."""
-
-    SIZE = 18  # сторона квадратика в пикселях
-    GAP = 4    # расстояние между квадратиками
-
-    def __init__(self):
-        super().__init__()
-        self.colors = []
-
-    def set_dots(self, correct, wrong):
-        self.colors = [QColor("#4ADE80")] * correct + [QColor("#C2410C")] * wrong
-        step = self.SIZE + self.GAP
-        per_row = max(1, self.width() // step)
-        rows = (len(self.colors) + per_row - 1) // per_row  # деление с округлением вверх
-        self.setMinimumHeight(rows * step)
-        self.update()  # просим Qt перерисовать виджет, он вызовет paintEvent
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setPen(Qt.NoPen)
-        step = self.SIZE + self.GAP
-        per_row = max(1, self.width() // step)
-        for i, color in enumerate(self.colors):
-            row, col = divmod(i, per_row)  # номер строки и столбца для i-го квадратика
-            painter.setBrush(color)
-            painter.drawRoundedRect(col * step, row * step, self.SIZE, self.SIZE, 4, 4)
-
-
 class BarChart(QWidget):
     """Горизонтальные полоски для сравнения accuracy: [(подпись, значение, цвет), ...]."""
 
@@ -454,11 +553,11 @@ class BarChart(QWidget):
         width = self.width()
         for i, (label, value, color) in enumerate(self.bars):
             top = i * self.ROW
-            painter.setPen(QColor("#E6EAF0"))
+            painter.setPen(QColor(T["text"]))
             painter.drawText(0, top, width, 18, Qt.AlignLeft, label)
             painter.drawText(0, top, width, 18, Qt.AlignRight, f"{value:.3f}")
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor("#0B0F14"))
+            painter.setBrush(QColor(T["raised"]))
             painter.drawRoundedRect(0, top + 20, width, 12, 4, 4)
             painter.setBrush(QColor(color))
             painter.drawRoundedRect(0, top + 20, int(width * value), 12, 4, 4)
@@ -492,11 +591,11 @@ class AskAiButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#FB923C" if self.underMouse() else "#F97316"))
+        painter.setBrush(QColor(T["accent_hover"] if self.underMouse() else T["accent"]))
         painter.drawPolygon(self.shape())
 
         # Текст сверху вниз: переносим начало координат в центр и поворачиваем на 90°
-        painter.setPen(QColor("#1A0E04"))
+        painter.setPen(QColor(T["on_accent"]))
         font = QFont(self.font())
         font.setBold(True)
         font.setPointSize(9)
@@ -529,6 +628,7 @@ class NoCodeTab(QWidget):
         self.auto_results = []    # результаты автопоиска: все 4 способа
         self.table_name = ""
         self.example_key = None   # ключ встроенного примера sklearn, если таблица оттуда
+        self.last_view = None     # последний показанный результат - перерисуем его в новой теме
         self.last_positive = None  # что считали «1» при последнем обучении
         self.last_cut = None       # или порог, если колонка числовая
         self.on_data_changed = None  # главное окно подставит сюда функцию раздела «Данные»
@@ -661,11 +761,21 @@ class NoCodeTab(QWidget):
         number.addWidget(self.big_label)
         number.addWidget(self.sub_label)
         number.addStretch()
-        self.dots = DotsWidget()
+
+        # Две карточки вместо полосы квадратиков: зелёная - где модель права, красная - где ошиблась
+        self.good_label = QLabel("")
+        self.good_label.setObjectName("good")
+        self.bad_label = QLabel("")
+        self.bad_label.setObjectName("bad")
+        for label in (self.good_label, self.bad_label):
+            label.setTextFormat(Qt.RichText)  # чтобы работал <b> в тексте
+            label.hide()
         top = QHBoxLayout()
+        top.setSpacing(14)
         top.addLayout(number)
-        top.addSpacing(24)
-        top.addWidget(self.dots, 1)
+        top.addSpacing(16)
+        top.addWidget(self.good_label, 1)
+        top.addWidget(self.bad_label, 1)
 
         self.verdict = QLabel("")
         self.verdict.setWordWrap(True)
@@ -675,47 +785,28 @@ class NoCodeTab(QWidget):
         self.board = QTableWidget(0, 5)
         self.board.setHorizontalHeaderLabels(["Место", "Способ", "Лучшие настройки", "Оценка CV", "На тесте"])
         self.board.verticalHeader().hide()
+        self.board.verticalHeader().setDefaultSectionSize(26)  # строки пониже - таблица компактнее
         self.board.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.board.setSelectionMode(QAbstractItemView.NoSelection)
         self.board.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.board.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.board.setFixedHeight(190)
-        self.board_note = QLabel("Каждый способ подобран через GridSearchCV, лучший выбран по оценке "
-                                 "кросс-валидации (CV). Тест в выборе не участвует - он честная проверка.")
+        self.board.setFixedHeight(4 * 26 + 46)  # 4 строки + заголовок и рамка, без пустого места
+        self.board_note = QLabel("Лучший выбран по оценке кросс-валидации (CV), тест в выборе не участвует.")
         self.board_note.setObjectName("hint")
         self.board_note.setWordWrap(True)
         self.board.hide()
         self.board_note.hide()
 
-        # «Подробнее» раскрывает карточки и метрики - для тех, кому интересно
-        self.details_btn = QPushButton("Подробнее о результате ▸")
-        self.details_btn.setObjectName("toggle")
-        self.details_btn.setCheckable(True)
-        self.details_btn.setEnabled(False)
-        self.details_btn.toggled.connect(self.toggle_details)
-        self.details = QWidget()
-        details_box = QVBoxLayout(self.details)
-        details_box.setContentsMargins(0, 0, 0, 0)
-        self.legend = QLabel("")
-        self.legend.setObjectName("small")
-        stats = QHBoxLayout()
-        self.found_label = QLabel("—")
-        self.found_label.setObjectName("stat")
-        self.recognized_label = QLabel("—")
-        self.recognized_label.setObjectName("stat")
-        stats.addWidget(self.found_label)
-        stats.addWidget(self.recognized_label)
         self.metrics_label = QLabel("")
         self.metrics_label.setObjectName("small")
-        details_box.addWidget(self.legend)
-        details_box.addLayout(stats)
-        details_box.addWidget(self.metrics_label)
-        self.details.hide()
 
         actions = QHBoxLayout()
+        # Сохранить и скачать - главные действия после обучения, выделены как «Обучить»
         self.save_btn = QPushButton("Сохранить")
+        self.save_btn.setObjectName("primary")
         self.save_btn.clicked.connect(self.save_to_db)
         self.export_btn = QPushButton("Скачать модель")
+        self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_model)
         self.save_all_btn = QPushButton("Сохранить все 4")
         self.save_all_btn.clicked.connect(self.save_all_to_db)
@@ -738,15 +829,10 @@ class NoCodeTab(QWidget):
         box.addWidget(self.board)
         box.addWidget(self.board_note)
         box.addWidget(self.verdict)
-        box.addWidget(self.details_btn)
-        box.addWidget(self.details)
-        box.addStretch(1)  # всё свободное место уходит сюда, а не в точки
+        box.addWidget(self.metrics_label)
+        box.addStretch(1)  # свободное место уходит сюда, кнопки прижаты к низу
         box.addLayout(actions)
         return card
-
-    def toggle_details(self, opened):
-        self.details.setVisible(opened)
-        self.details_btn.setText("Подробнее о результате ▾" if opened else "Подробнее о результате ▸")
 
     def update_threshold_label(self, value):
         self.threshold_label.setText(f"Уверенность для ответа «класс 1»: {value}%")
@@ -948,6 +1034,7 @@ class NoCodeTab(QWidget):
         self.last_metrics = best["metrics"]
         self.feature_values = x_train  # по ним прогноз подставит средние значения
 
+        self.last_view = (best["report"], baseline, results if auto else None)  # для смены темы
         self.show_result(best["report"], baseline)
         self.show_board(results if auto else None)
         self.show_status(f"Лучший способ: {MODEL_TITLES[best['name']]}" if auto
@@ -1007,8 +1094,21 @@ class NoCodeTab(QWidget):
             for col, text in enumerate(values):
                 item = QTableWidgetItem(text)
                 if row == 0:
-                    item.setForeground(QColor("#F97316"))
+                    item.setForeground(QColor(T["accent_text"]))
                 self.board.setItem(row, col, item)
+
+    def restyle(self):
+        """После смены темы заново показывает последний результат уже новыми цветами."""
+        if self.last_view is not None:
+            report, baseline, results = self.last_view
+            self.show_result(report, baseline)
+            self.show_board(results)
+
+    @staticmethod
+    def box_style(kind):
+        """Стиль плашки с выводом: kind - "good", "warn" или "bad" (цвета из текущей темы)."""
+        return (f"background:{T[kind + '_bg']}; color:{T[kind + '_fg']}; "
+                f"border:1px solid {T[kind + '_bd']}; border-radius:8px; padding:10px;")
 
     def show_result(self, report, baseline):
         (tn, fp), (fn, tp) = report["matrix"]
@@ -1017,12 +1117,14 @@ class NoCodeTab(QWidget):
 
         self.big_label.setText(f"{correct / total:.0%}")
         self.sub_label.setText(f"угадала {correct} из {total}")
-        self.dots.set_dots(correct, total - correct)
-        self.legend.setText(
-            f'<span style="color:#4ADE80">■</span> угадала ({correct}) &nbsp;&nbsp; '
-            f'<span style="color:#C2410C">■</span> ошиблась ({total - correct})')
-        self.found_label.setText(f"Нашла класс 1:\n{int(tp)} из {int(tp + fn)}")
-        self.recognized_label.setText(f"Узнала класс 0:\n{int(tn)} из {int(tn + fp)}")
+        self.good_label.setText(
+            f"<b>Угадала {correct} из {total}</b><br>"
+            f"класс 1: {int(tp)} &nbsp;·&nbsp; класс 0: {int(tn)}")
+        self.bad_label.setText(
+            f"<b>Ошиблась {total - correct} из {total}</b><br>"
+            f"пропустила класс 1: {int(fn)} &nbsp;·&nbsp; лишний класс 1: {int(fp)}")
+        self.good_label.show()
+        self.bad_label.show()
 
         # Разницу с угадыванием считаем в примерах - так понятнее, чем 0.027
         guessed = round(baseline * total)  # сколько угадало бы «всем самый частый класс»
@@ -1039,21 +1141,19 @@ class NoCodeTab(QWidget):
                 f"Модель угадала {correct}, простое угадывание - {guessed}. По такому малому числу "
                 "примеров нельзя понять, хороша модель или ей просто повезло. "
                 "Выберите значение или колонку, где оба класса встречаются чаще.")
-            self.verdict.setStyleSheet("background:#2A1608; color:#FDBA74; border:1px solid #9A3412; "
-                                       "border-radius:8px; padding:10px;")
+            self.verdict.setStyleSheet(self.box_style("bad"))
         elif diff <= 0:
             self.verdict.setText(
                 f"<b>Не лучше простого угадывания.</b> Модель угадала {correct} из {total}, "
                 f"а если всем отвечать самым частым классом - {guessed} из {total}. "
                 "Попробуйте другой способ или поменяйте уверенность.")
-            self.verdict.setStyleSheet("background:#2A2108; color:#FDE68A; border-radius:8px; padding:10px;")
+            self.verdict.setStyleSheet(self.box_style("warn"))
         else:
             self.verdict.setText(
                 f"<b>Лучше простого угадывания</b> на {diff} из {total} "
                 f"(угадывание дало бы {guessed} из {total}).")
-            self.verdict.setStyleSheet("background:#0F2A1A; color:#A7F3C0; border-radius:8px; padding:10px;")
+            self.verdict.setStyleSheet(self.box_style("good"))
         self.verdict.show()
-        self.details_btn.setEnabled(True)
         self.predict_btn.setEnabled(True)
 
         self.metrics_label.setText(
@@ -1238,9 +1338,9 @@ class PredictDialog(QDialog):
         # Уверенность - вероятность того ответа, который модель выбрала
         sure = probability if is_one else 1 - probability
         self.answer.setText("Ответ: класс 1" if is_one else "Ответ: класс 0")
-        self.answer.setStyleSheet(f"font-size:16pt; font-weight:700; color:{'#86EFAC' if is_one else '#FDBA74'}")
+        self.answer.setStyleSheet(f"font-size:16pt; font-weight:700; color:{T['good_fg'] if is_one else T['bad_fg']}")
         self.confidence.setValue(round(sure * 100))
-        color = "#4ADE80" if is_one else "#FDBA74"  # цвет полосы как у ответа
+        color = T["good"] if is_one else T["bad"]  # цвет полосы как у ответа
         self.confidence.setStyleSheet(f"QProgressBar::chunk {{ background: {color}; border-radius: 5px; }}")
         self.confidence_label.setText(
             f"уверенность {sure:.0%} · вероятность класса 1: {probability:.0%} · порог {self.threshold:.0%}")
@@ -1318,7 +1418,8 @@ class CodeTab(QWidget):
         try:
             with contextlib.redirect_stdout(buffer):
                 exec(code, self.namespace)  # noqa: S102
-        except Exception as err:
+        # Код пишет пользователь, он может упасть с любой ошибкой - поэтому ловим все
+        except Exception as err:  # noqa: BLE001
             logger.error("Ошибка: %s", err)
             error = traceback.format_exc()
 
@@ -1553,13 +1654,13 @@ class BalanceBar(QWidget):
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setPen(Qt.NoPen)
         if self.share is None:
-            painter.setBrush(QColor("#232B36"))
+            painter.setBrush(QColor(T["raised"]))
             painter.drawRoundedRect(self.rect(), 6, 6)
             return
         green = round(self.width() * self.share)
-        painter.setBrush(QColor("#4ADE80"))
+        painter.setBrush(QColor(T["good"]))
         painter.drawRect(0, 0, green, self.height())
-        painter.setBrush(QColor("#C2410C"))
+        painter.setBrush(QColor(T["bad"]))
         painter.drawRect(green, 0, self.width() - green, self.height())
 
 
@@ -1686,8 +1787,8 @@ class DataTab(QWidget):
         share = counts[one] / counts.sum()
         self.balance.set_share(share)
         self.balance_text.setText(
-            f'<span style="color:#86EFAC"><b>{one:g}:</b> {counts[one]} ({share:.0%})</span>'
-            f'&nbsp;&nbsp;&nbsp;<span style="color:#FDBA74"><b>{zero:g}:</b> {counts[zero]} ({1 - share:.0%})</span>')
+            f'<span style="color:{T["good_fg"]}"><b>{one:g}:</b> {counts[one]} ({share:.0%})</span>'
+            f'&nbsp;&nbsp;&nbsp;<span style="color:{T["bad_fg"]}"><b>{zero:g}:</b> {counts[zero]} ({1 - share:.0%})</span>')
         self.balance_note.setText(
             f"Если всем отвечать самым частым классом, угадаешь {max(share, 1 - share):.0%}. "
             "Это и есть простое угадывание: хорошая модель должна быть лучше.")
@@ -1774,13 +1875,13 @@ class ComparePanel(QFrame):
                 item = QTableWidgetItem(format_metric(value))
                 item.setTextAlignment(Qt.AlignCenter)
                 if value is not None and value == best and len(real) > 1:
-                    item.setForeground(QColor("#86EFAC"))
+                    item.setForeground(QColor(T["good_fg"]))
                 self.table.setItem(row, col, item)
             # Для простого угадывания честно знаем только accuracy
             base_text = format_metric(baseline) if key == "accuracy" else "—"
             base_item = QTableWidgetItem(base_text)
             base_item.setTextAlignment(Qt.AlignCenter)
-            base_item.setForeground(QColor("#9AA5B4"))
+            base_item.setForeground(QColor(T["muted"]))
             self.table.setItem(row, len(experiments), base_item)
 
         # Вывод простыми словами
@@ -1795,13 +1896,13 @@ class ComparePanel(QFrame):
             text += f" Это на {diff:.0f} из 100 лучше простого угадывания." if diff > 0 \
                 else " Но это не лучше простого угадывания."
         self.verdict.setText(text)
-        self.verdict.setStyleSheet("background:#0F2A1A; color:#BBF7D0; border:1px solid #1F5130; "
+        self.verdict.setStyleSheet(f"background:{T['good_bg']}; color:{T['good_fg']}; border:1px solid {T['good_bd']}; "
                                    "border-radius:8px; padding:10px;")
 
-        bars = [(name, e["metrics"].get("accuracy") or 0, "#F97316" if e is best_exp else "#93C5FD")
+        bars = [(name, e["metrics"].get("accuracy") or 0, T["accent"] if e is best_exp else T["other"])
                 for name, e in zip(names, experiments, strict=True)]
         if baseline is not None:
-            bars.append(("Угадывание", baseline, "#4B5768"))
+            bars.append(("Угадывание", baseline, T["border"]))
         self.chart.set_bars(bars)
 
 
@@ -1939,7 +2040,7 @@ class HistoryTab(QWidget):
         # иначе эта функция вызывала бы сама себя без конца
         self.table.blockSignals(True)
         for row, exp in enumerate(self.experiments):  # подсвечиваем отмеченные строки
-            color = QColor("#2A1A0E") if exp in chosen else QColor(0, 0, 0, 0)
+            color = QColor(T["sel"]) if exp in chosen else QColor(0, 0, 0, 0)
             for col in range(self.table.columnCount()):
                 item = self.table.item(row, col)
                 if item is not None:
@@ -1970,9 +2071,7 @@ class HistoryTab(QWidget):
     def delete_checked(self):
         chosen = self.checked_experiments()
         ids = ", ".join(f"#{e['id']}" for e in chosen)
-        answer = QMessageBox.question(self, "Удалить запуски",
-                                      f"Удалить {ids}? Это нельзя отменить.")
-        if answer != QMessageBox.Yes:
+        if not ask_yes_no(self, "Удалить запуски", f"Удалить {ids}? Это нельзя отменить."):
             return
         for exp in chosen:
             try:
@@ -1988,14 +2087,47 @@ class HistoryTab(QWidget):
 # ===========================================================================
 # Раздел «Настройки» (вместо «Личного кабинета»: входа по паролю у нас нет)
 # ===========================================================================
+def theme_icon(theme):
+    """Картинка для списка тем: два квадратика - цвет фона и главный цвет."""
+    pixmap = QPixmap(44, 20)
+    pixmap.fill(Qt.transparent)  # прозрачный холст, иначе углы будут чёрными
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(QColor(theme["border"]))
+    painter.setBrush(QColor(theme["bg"]))
+    painter.drawRoundedRect(1, 1, 18, 18, 4, 4)
+    painter.setBrush(QColor(theme["accent"]))
+    painter.drawRoundedRect(24, 1, 18, 18, 4, 4)
+    painter.end()  # закончить рисование до того, как картинку начнут использовать
+    return QIcon(pixmap)
+
+
 class SettingsTab(QWidget):
-    def __init__(self, on_threshold, on_auto, on_scale):
+    def __init__(self, on_threshold, on_auto, on_scale, on_theme, theme_key):
         super().__init__()
         self.setObjectName("page")
         self.setAttribute(Qt.WA_StyledBackground, True)
 
         title = QLabel("Настройки")
         title.setObjectName("title")
+
+        # Оформление: список тем, у каждой - два квадратика с цветами и название
+        look = QGroupBox("Оформление")
+        look_box = QVBoxLayout(look)
+        self.theme_box = QComboBox()
+        self.theme_box.setIconSize(QSize(44, 20))
+        for key, theme in THEMES.items():
+            self.theme_box.addItem(theme_icon(theme), theme["name"], key)
+            # Подсказка при наведении - что это за стиль
+            self.theme_box.setItemData(self.theme_box.count() - 1, theme["about"], Qt.ToolTipRole)
+        self.theme_box.setCurrentIndex(self.theme_box.findData(theme_key))
+        self.theme_about = QLabel(THEMES[theme_key]["about"])
+        self.theme_about.setObjectName("hint")
+        self.theme_box.currentIndexChanged.connect(
+            lambda index: self.pick_theme(self.theme_box.itemData(index), on_theme))
+        look_box.addWidget(QLabel("Тема"))
+        look_box.addWidget(self.theme_box)
+        look_box.addWidget(self.theme_about)
 
         defaults = QGroupBox("Обучение по умолчанию")
         form = QFormLayout(defaults)
@@ -2032,6 +2164,7 @@ class SettingsTab(QWidget):
 
         column = QVBoxLayout()
         column.addWidget(title)
+        column.addWidget(look)
         column.addWidget(defaults)
         column.addWidget(links)
         column.addWidget(user)
@@ -2041,22 +2174,26 @@ class SettingsTab(QWidget):
         layout.addLayout(column, 1)
         layout.addStretch(1)
 
+    def pick_theme(self, key, on_theme):
+        self.theme_about.setText(THEMES[key]["about"])
+        on_theme(key)
+
     def set_db_status(self, connected):
         if connected:
             self.db_label.setText("● PostgreSQL: подключено")
-            self.db_label.setStyleSheet("color:#86EFAC")
+            self.db_label.setStyleSheet(f"color:{T['good_fg']}")
         else:
             self.db_label.setText("● PostgreSQL: нет связи. Проверьте DB_PARAMS в config.py.")
-            self.db_label.setStyleSheet("color:#FCA5A5")
+            self.db_label.setStyleSheet(f"color:{T['bad_fg']}")
 
     def set_ai_status(self, asked):
         if AI_KEY:
             self.ai_label.setText(f"● ИИ: ключ указан · осталось вопросов: {AI_DAILY_LIMIT - asked} "
                                   f"из {AI_DAILY_LIMIT}")
-            self.ai_label.setStyleSheet("color:#86EFAC")
+            self.ai_label.setStyleSheet(f"color:{T['good_fg']}")
         else:
             self.ai_label.setText("● ИИ: ключ не указан. Добавьте AI_KEY в config.py.")
-            self.ai_label.setStyleSheet("color:#FDE68A")
+            self.ai_label.setStyleSheet(f"color:{T['warn_fg']}")
 
 
 # ===========================================================================
@@ -2073,12 +2210,17 @@ class DocsTab(QWidget):
         self.nav.setFixedWidth(240)
         self.nav.addItems(list(DOCS))  # список заголовков статей
         self.browser = QTextBrowser()
-        self.nav.currentTextChanged.connect(lambda title: self.browser.setHtml(DOCS[title]))
+        self.nav.currentTextChanged.connect(self.show_article)
         self.nav.setCurrentRow(0)
 
         layout = QHBoxLayout(self)
         layout.addWidget(self.nav)
         layout.addWidget(self.browser, 1)
+
+    def show_article(self, title=None):
+        """Показывает статью с цветами текущей темы (вызывается и после смены темы)."""
+        title = title or self.nav.currentItem().text()
+        self.browser.setHtml(themed(DOCS[title]))
 
 
 # ===========================================================================
@@ -2215,7 +2357,7 @@ class AiPanel(QFrame):
         self.chat.append(f"<p><b style='color:{color}'>{who}:</b> {safe}</p>")
 
     def add_note(self, text):
-        self.chat.append(f"<p style='color:#FDE68A'>{text}</p>")
+        self.chat.append(f"<p style='color:{T["warn_fg"]}'>{text}</p>")
 
     def send(self, text):
         text = text.strip()
@@ -2229,7 +2371,7 @@ class AiPanel(QFrame):
             return
 
         self.input.clear()
-        self.add_message("Вы", text, "#FDBA74")
+        self.add_message("Вы", text, T["accent_text"])
         self.messages.append({"role": "user", "content": text})
         self.asked += 1
         self.update_counter()
@@ -2244,7 +2386,7 @@ class AiPanel(QFrame):
 
     def on_answer(self, text):
         self.messages.append({"role": "assistant", "content": text})
-        self.add_message("ИИ", text, "#86EFAC")
+        self.add_message("ИИ", text, T["good_fg"])
         self.finish()
 
     def on_error(self, text):
@@ -2280,6 +2422,14 @@ class MainWindow(QMainWindow):
         self.resize(1280, 860)
         status = self.statusBar().showMessage  # передаём вкладкам функцию, а не вызываем её
 
+        # QSettings хранит выбор между запусками (в Windows - в реестре, пароль туда не попадает)
+        self.prefs = QSettings("MLStudio", "MLStudio")
+        theme_key = self.prefs.value("theme", DEFAULT_THEME)
+        if theme_key not in THEMES:
+            theme_key = DEFAULT_THEME
+        set_theme(theme_key)  # до создания виджетов: часть из них сразу берёт цвета из T
+        QApplication.instance().setStyleSheet(make_style())
+
         # ----- разделы -----
         self.nocode = NoCodeTab(status, on_saved=self.refresh_experiments, on_show_code=self.show_code)
         self.code = CodeTab(status)
@@ -2293,7 +2443,8 @@ class MainWindow(QMainWindow):
         self.docs = DocsTab()
         self.settings = SettingsTab(on_threshold=self.nocode.set_default_threshold,
                                     on_auto=self.nocode.set_default_auto,
-                                    on_scale=self.nocode.set_default_scale)
+                                    on_scale=self.nocode.set_default_scale,
+                                    on_theme=self.apply_theme, theme_key=theme_key)
 
         # QStackedWidget показывает один раздел, меню слева переключает их
         self.pages = QStackedWidget()
@@ -2366,6 +2517,17 @@ class MainWindow(QMainWindow):
     def last_trained(self):
         return self.nocode.last_model, self.nocode.df, self.nocode.target_box.currentText()
 
+    def apply_theme(self, key):
+        """Меняет тему на лету и запоминает выбор до следующего запуска."""
+        set_theme(key)
+        QApplication.instance().setStyleSheet(make_style())  # пересобираем стиль всего окна
+        self.prefs.setValue("theme", key)
+        self.docs.show_article()           # статьи с цветами новой темы
+        self.nocode.restyle()              # результат обучения - тоже
+        self.refresh_experiments()         # история перекрасит «лучше / хуже угадывания»
+        self.ai_button.update()            # нарисованные виджеты перерисуются
+        self.statusBar().showMessage(f"Тема: {T['name']}")
+
     def open_page(self, index):
         self.nav.button(index).setChecked(True)
         self.pages.setCurrentIndex(index)
@@ -2383,11 +2545,11 @@ class MainWindow(QMainWindow):
             experiments = load_experiments()
         except psycopg2.Error:
             self.db_label.setText("● PostgreSQL: нет связи")
-            self.db_label.setStyleSheet("color:#FCA5A5; padding-right:8px")
+            self.db_label.setStyleSheet(f"color:{T['bad_fg']}; padding-right:8px")
             self.settings.set_db_status(connected=False)
             return
         self.db_label.setText("● PostgreSQL")
-        self.db_label.setStyleSheet("color:#86EFAC; padding-right:8px")
+        self.db_label.setStyleSheet(f"color:{T['good_fg']}; padding-right:8px")
         self.settings.set_db_status(connected=True)
         self.history.set_experiments(experiments)
 
