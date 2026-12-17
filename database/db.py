@@ -53,14 +53,14 @@ def create_tables():
         conn.close()
 
 
-def save_experiment(model_name, metrics):
+def save_experiment(model_name, metrics, user_id):
     conn = get_connection()
     cur = conn.cursor()
     try:
         if not isinstance(metrics, dict):
             raise TypeError("Вы должны вставить словарь вторым аргументом")
         cur.execute(
-            "INSERT INTO experiments (model_name) VALUES (%s) RETURNING id", (model_name,)
+            "INSERT INTO experiments (model_name, user_id) VALUES (%s, %s) RETURNING id", (model_name, user_id)
         )
         exp_id = cur.fetchone()[0]
 
@@ -90,44 +90,126 @@ def save_experiment(model_name, metrics):
         conn.close()
 
 
-def load_experiments():
+def load_experiments(user_id=None):
     conn = get_connection()
     cur = conn.cursor()
     try:
-        cur.execute(
-            """SELECT e.id, e.model_name, e.created_at, m.metric_name, m.value
-               FROM experiments e
-               LEFT JOIN metrics m ON m.experiment_id = e.id
-               ORDER BY e.id DESC"""
-        )
+        query = """SELECT e.id, e.model_name, e.created_at, m.metric_name, m.value, u.username
+                   FROM experiments e
+                   LEFT JOIN metrics m ON m.experiment_id = e.id
+                   LEFT JOIN users u ON u.id = e.user_id"""
+        params = ()
+        if user_id is not None:
+            query += " WHERE e.user_id = %s"
+            params = (user_id,)
+        query += " ORDER BY e.id DESC"
+        cur.execute(query, params)
         rows = cur.fetchall()
+    except psycopg2.OperationalError as err:
+        logger.error("Связь с базой потеряна при загрузке истории: %s", err)
+        raise
+    except psycopg2.Error as err:
+        logger.error("Не удалось загрузить историю: %s", err.diag.message_primary)
+        raise
     finally:
         cur.close()
         conn.close()
 
     experiments = {}
-    for exp_id, model_name, created_at, metric_name, value in rows:
+    for exp_id, model_name, created_at, metric_name, value, username in rows:
         if exp_id not in experiments:
             experiments[exp_id] = {
                 "id": exp_id,
                 "model_name": model_name,
                 "created_at": created_at,
                 "metrics": {},
+                "username": username,
             }
         if metric_name is not None:
             experiments[exp_id]["metrics"][metric_name] = value
     return list(experiments.values())
 
 
-def delete_experiment(exp_id):
+def delete_experiment(exp_id, user_id=None):
     conn = get_connection()
     cur = conn.cursor()
     try:
+        if user_id is not None:
+            cur.execute("SELECT 1 FROM experiments WHERE id = %s AND user_id = %s", (exp_id, user_id))
+            if cur.fetchone() is None:
+                return False  # чужой запуск или его нет - ничего не удаляем
         cur.execute("DELETE FROM metrics WHERE experiment_id = %s", (exp_id,))
         cur.execute("DELETE FROM experiments WHERE id = %s", (exp_id,))
         conn.commit()
-    except psycopg2.Error:
+        return True
+    except psycopg2.Error as err:
         conn.rollback()
+        logger.error("Не удалось удалить запуск %s: %s", exp_id, err.diag.message_primary)
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def has_users():
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM users)")
+        return cur.fetchone()[0]
+    except psycopg2.OperationalError as err:
+        logger.error("Связь с базой потеряна при проверке пользователей: %s", err)
+        raise
+    except psycopg2.Error as err:
+        logger.error("Не удалось проверить пользователей: %s", err)
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def create_user(username, password_hash, role):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO users (username, password_hash, role) VALUES (%s, %s, %s) RETURNING id",
+            (username, password_hash, role),
+        )
+        user_id = cur.fetchone()[0]
+        conn.commit()
+        logger.info("Создан пользователь %s с ролью %s", username, role)
+        return user_id
+    except psycopg2.IntegrityError as err:
+        conn.rollback()
+        logger.error("Не удалось создать пользователя %s: %s", username, err.diag.message_primary)
+        raise
+    except psycopg2.Error as err:
+        conn.rollback()
+        logger.error("Ошибка базы при создании пользователя: %s", err)
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+def get_user(username):
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT id, username, password_hash, role, can_run_code FROM users WHERE username = %s",
+            (username,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        return {"id": row[0], "username": row[1], "password_hash": row[2],
+                "role": row[3], "can_run_code": row[4]}
+    except psycopg2.OperationalError as err:
+        logger.error("Связь с базой потеряна при поиске пользователя: %s", err.diag.message_primary)
+        raise
+    except psycopg2.Error as err:
+        logger.error("Не удалось найти пользователя %s: %s", username, err.diag.message_primary)
         raise
     finally:
         cur.close()

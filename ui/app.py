@@ -15,7 +15,8 @@ ML Studio: интерфейс проекта на PyQt5.
 """
 
 import contextlib
-import getpass
+import csv
+import datetime
 import io
 import json
 import logging
@@ -66,6 +67,7 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -92,7 +94,17 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
 import config
-from database.db import delete_experiment, load_experiments, save_experiment
+from database import db as db_module
+from database.db import (
+    create_tables,
+    create_user,
+    delete_experiment,
+    get_user,
+    has_users,
+    load_experiments,
+    save_experiment,
+)
+from logic.auth import check_password, hash_password
 from logic.core import (
     check_data,
     find_best_model,
@@ -448,6 +460,7 @@ QPushButton#primary { background: $accent; color: $on_accent; font-weight: 700; 
 QPushButton#primary:hover { background: $accent_hover; }
 QPushButton#primary:disabled { background: $raised; color: $disabled; }
 QPushButton#danger { background: transparent; color: $bad_fg; border: 1px solid $bad_bd; }
+QPushButton#danger:disabled { color: $disabled; border-color: $border; }
 QPushButton#link { background: transparent; border: 0; color: $accent_text; text-decoration: underline; }
 QPushButton#segment { background: $card; color: $text2; border: 1px solid $border; border-radius: 16px; padding: 8px 18px; }
 QPushButton#segment:checked { background: $accent; color: $on_accent; border: 1px solid $accent; }
@@ -669,6 +682,7 @@ class NoCodeTab(QWidget):
         self.table_name = ""
         self.example_key = None   # ключ встроенного примера sklearn, если таблица оттуда
         self.last_view = None     # последний показанный результат - перерисуем его в новой теме
+        self.user_id = None       # кто вошёл - главное окно подставит id, с ним сохраняются запуски
         self.last_positive = None  # что считали «1» при последнем обучении
         self.last_cut = None       # или порог, если колонка числовая
         self.on_data_changed = None  # главное окно подставит сюда функцию раздела «Данные»
@@ -1226,7 +1240,7 @@ class NoCodeTab(QWidget):
     # ---------- сохранение ----------
     def save_to_db(self):
         try:
-            exp_id = save_experiment(self.last_name, self.last_metrics)
+            exp_id = save_experiment(self.last_name, self.last_metrics, self.user_id)
         except (psycopg2.Error, TypeError) as err:
             logger.error("Ошибка БД: %s", err)
             QMessageBox.critical(self, "Ошибка БД", str(err))
@@ -1238,7 +1252,7 @@ class NoCodeTab(QWidget):
         """После автопоиска сохраняет все способы - потом их удобно сравнить в Истории."""
         try:
             for result in self.auto_results:
-                save_experiment(result["name"], result["metrics"])
+                save_experiment(result["name"], result["metrics"], self.user_id)
         except (psycopg2.Error, TypeError) as err:
             logger.error("Ошибка БД: %s", err)
             QMessageBox.critical(self, "Ошибка БД", str(err))
@@ -1429,9 +1443,11 @@ class CodeTab(QWidget):
         self.variables = QListWidget()
         self.variables.setObjectName("mono")
 
+        self.can_run = True  # разрешено ли выполнять код (решает администратор)
         run_btn = QPushButton("▶  Выполнить   Ctrl+Enter")
         run_btn.setObjectName("primary")
         run_btn.clicked.connect(self.run_code)
+        self.run_btn = run_btn
         reset_btn = QPushButton("Вернуть пример")
         reset_btn.clicked.connect(lambda: self.editor.setPlainText(CODE_TEMPLATE))
         clear_btn = QPushButton("Очистить консоль")
@@ -1467,7 +1483,17 @@ class CodeTab(QWidget):
     def set_code(self, code):
         self.editor.setPlainText(code)
 
+    def set_can_run(self, allowed):
+        """exec выполняет любой код на компьютере, поэтому ученикам это разрешает администратор."""
+        self.can_run = allowed
+        self.run_btn.setEnabled(allowed)
+        if not allowed:
+            self.run_btn.setToolTip("Выполнять код может только тот, кому разрешил администратор")
+            self.console.setPlainText("Код можно читать и менять, но выполнять его разрешает администратор.")
+
     def run_code(self):
+        if not self.can_run:  # проверка ещё и здесь: Ctrl+Enter работает и без кнопки
+            return
         code = self.editor.toPlainText()
         buffer = io.StringIO()  # сюда попадёт всё, что код напечатает через print
         self.namespace = {}
@@ -1966,7 +1992,8 @@ class ComparePanel(QFrame):
 
 
 class HistoryTab(QWidget):
-    COLUMNS = ("", "№", "Способ", "Дата", "Accuracy", "Recall", "Порог", "Итог")
+    COLUMNS = ("", "№", "Способ", "Дата", "Accuracy", "Recall", "Порог", "Итог", "Автор")
+    AUTHOR = 8  # номер колонки «Автор» - её видит только администратор
 
     def __init__(self, show_status, on_refresh):
         super().__init__()
@@ -1975,14 +2002,19 @@ class HistoryTab(QWidget):
         self.show_status = show_status
         self.on_refresh = on_refresh  # функция главного окна: перечитать БД
         self.experiments = []
+        self.owner_id = None  # None - администратор (можно всё), иначе id ученика
 
         title = QLabel("История и сравнение")
         title.setObjectName("title")
         refresh_btn = QPushButton("Обновить")
         refresh_btn.clicked.connect(self.on_refresh)
+        self.export_btn = QPushButton("Выгрузить журнал (CSV)")
+        self.export_btn.clicked.connect(self.export_csv)
+        self.export_btn.hide()  # покажем только администратору
         top = QHBoxLayout()
         top.addWidget(title)
         top.addStretch()
+        top.addWidget(self.export_btn)
         top.addWidget(refresh_btn)
 
         self.table = QTableWidget(0, len(self.COLUMNS))
@@ -2027,6 +2059,13 @@ class HistoryTab(QWidget):
         layout.addWidget(self.action_bar)
         layout.addWidget(self.compare, 3)
 
+    def set_access(self, owner_id):
+        """owner_id=None - администратор: видит автора и может выгрузить журнал."""
+        self.owner_id = owner_id
+        is_admin = owner_id is None
+        self.table.setColumnHidden(self.AUTHOR, not is_admin)
+        self.export_btn.setVisible(is_admin)
+
     def set_experiments(self, experiments):
         self.experiments = experiments
         self.table.blockSignals(True)  # чтобы itemChanged не срабатывал на каждую ячейку
@@ -2048,6 +2087,7 @@ class HistoryTab(QWidget):
                 format_metric(metrics.get("recall")),
                 f"{threshold:.2f}" if threshold is not None else "—",
                 verdict,
+                exp.get("username") or "—",  # у старых запусков автора нет
             ]
             self.table.setItem(row, 0, check)
             for col, text in enumerate(values, start=1):
@@ -2108,15 +2148,328 @@ class HistoryTab(QWidget):
         ids = ", ".join(f"#{e['id']}" for e in chosen)
         if not ask_yes_no(self, "Удалить запуски", f"Удалить {ids}? Это нельзя отменить."):
             return
+        refused = []
         for exp in chosen:
             try:
-                delete_experiment(exp["id"])
+                # ученик передаёт свой id: база удалит только его запуски и вернёт False для чужих
+                if not delete_experiment(exp["id"], self.owner_id):
+                    refused.append(f"#{exp['id']}")
             except psycopg2.Error as err:
                 logger.error("Ошибка БД: %s", err)
                 QMessageBox.critical(self, "Ошибка БД", str(err))
                 break
+        if refused:
+            QMessageBox.warning(self, "Не удалено", f"Можно удалять только свои запуски: {', '.join(refused)}")
         self.show_status(f"Удалено: {ids}")
         self.on_refresh()
+
+    def export_csv(self):
+        """Журнал всех запусков в CSV: преподаватель открывает его в Excel и ставит оценки."""
+        default = f"ml_studio_journal_{datetime.date.today()}.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "Сохранить журнал", default, "CSV (*.csv)")
+        if not path:
+            return
+        columns = ["№", "Автор", "Способ", "Дата", "accuracy", "recall", "precision", "specificity", "Итог"]
+        try:
+            # utf-8-sig и «;» - чтобы русский Excel открыл файл сразу, без кракозябр
+            with open(path, "w", newline="", encoding="utf-8-sig") as file:
+                writer = csv.writer(file, delimiter=";")
+                writer.writerow(columns)
+                for exp in self.experiments:
+                    metrics = exp["metrics"]
+                    date = exp["created_at"]
+                    writer.writerow([
+                        exp["id"], exp.get("username") or "—",
+                        MODEL_TITLES.get(exp["model_name"], exp["model_name"]),
+                        date.strftime("%d.%m.%Y %H:%M") if hasattr(date, "strftime") else date,
+                        *(format_metric(metrics.get(k)) for k in ("accuracy", "recall", "precision", "specificity")),
+                        compare_with_baseline(metrics)[0],
+                    ])
+        except OSError as err:
+            QMessageBox.warning(self, "Не удалось сохранить", str(err))
+            return
+        self.show_status(f"Журнал сохранён: {path}")
+
+
+# ===========================================================================
+# Вход, первый запуск и управление пользователями
+# ===========================================================================
+ROLE_TITLES = {"admin": "администратор", "user": "ученик"}
+WANTS_REGISTER = 2  # код, с которым окно входа закрывается по ссылке «Зарегистрироваться»
+
+
+def apply_saved_theme():
+    """Тема, выбранная в прошлый раз (QSettings помнит её между запусками)."""
+    key = QSettings("MLStudio", "MLStudio").value("theme", DEFAULT_THEME)
+    if key not in THEMES:
+        key = DEFAULT_THEME
+    set_theme(key)  # до создания виджетов: часть из них сразу берёт цвета из T
+    QApplication.instance().setStyleSheet(make_style())
+    return key
+
+
+class AccountDialog(QDialog):
+    """Окно «логин + пароль». submit(логин, пароль, роль) возвращает пользователя или текст ошибки."""
+
+    def __init__(self, title, intro, button_text, submit, confirm=False, choose_role=False,
+                 extra_text=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(380)
+        self.submit = submit
+        self.confirm = confirm
+        self.user = None  # сюда попадёт пользователь после успешного входа
+
+        heading = QLabel(title)
+        heading.setObjectName("title")
+        self.login = QLineEdit()
+        self.login.setPlaceholderText("Логин")
+        self.password = QLineEdit()
+        self.password.setPlaceholderText("Пароль")
+        self.password.setEchoMode(QLineEdit.Password)  # точки вместо букв
+        self.repeat = QLineEdit()
+        self.repeat.setPlaceholderText("Повторите пароль")
+        self.repeat.setEchoMode(QLineEdit.Password)
+        self.repeat.setVisible(confirm)
+        self.role = QComboBox()
+        self.role.addItem("Ученик", "user")
+        self.role.addItem("Администратор", "admin")
+        self.role.setVisible(choose_role)
+        self.error = QLabel("")
+        self.error.setWordWrap(True)
+        self.error.hide()
+        button = QPushButton(button_text)
+        button.setObjectName("primary")
+        button.setDefault(True)  # Enter нажимает эту кнопку
+        button.clicked.connect(self.try_submit)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(heading)
+        if intro:
+            text = QLabel(intro)
+            text.setObjectName("hint")
+            text.setWordWrap(True)
+            layout.addWidget(text)
+        for widget in (self.login, self.password, self.repeat, self.role, self.error, button):
+            layout.addWidget(widget)
+        if extra_text:  # ссылка под кнопкой, например «Нет аккаунта? Зарегистрироваться»
+            extra = QPushButton(extra_text)
+            extra.setObjectName("link")
+            extra.clicked.connect(lambda: self.done(WANTS_REGISTER))
+            layout.addWidget(extra)
+
+    def show_error(self, text):
+        self.error.setText(text)
+        self.error.setStyleSheet(f"color:{T['bad_fg']}")
+        self.error.show()
+
+    def try_submit(self):
+        login = self.login.text().strip()
+        password = self.password.text()
+        if not login or not password:
+            self.show_error("Введите логин и пароль.")
+            return
+        if self.confirm and password != self.repeat.text():
+            self.show_error("Пароли не совпадают.")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # хеш пароля считается ~полсекунды
+        try:
+            result = self.submit(login, password, self.role.currentData())
+        except psycopg2.Error as err:
+            logger.error("Ошибка БД при входе: %s", err)
+            self.show_error("Нет связи с базой данных. Проверьте, что PostgreSQL запущен.")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        if isinstance(result, str):  # строка - это текст ошибки
+            self.show_error(result)
+            return
+        self.user = result
+        self.accept()
+
+
+def try_login(login, password, _role):
+    user = get_user(login)
+    # Одно сообщение и для «нет логина», и для «не тот пароль»: так не узнать, какие логины есть
+    if user is None or not check_password(password, user["password_hash"]):
+        return "Неверный логин или пароль."
+    return user
+
+
+def register(login, password, role):
+    """Создаёт пользователя (пароль хранится только как хеш) и возвращает его."""
+    if len(password) < 4:
+        return "Пароль должен быть не короче 4 символов."
+    try:
+        create_user(login, hash_password(password), role)
+    except psycopg2.IntegrityError:
+        return "Такой логин уже есть."
+    return get_user(login)
+
+
+def login_flow():
+    """Первый запуск - создать администратора, иначе - вход. Возвращает пользователя или None."""
+    apply_saved_theme()
+    try:
+        create_tables()  # на новом компьютере таблиц ещё нет; IF NOT EXISTS ничего не ломает
+        first_run = not has_users()
+    except psycopg2.Error as err:
+        QMessageBox.critical(None, "Нет связи с базой",
+                             f"Не удалось подключиться к PostgreSQL.\nПроверьте DB_PARAMS в config.py.\n\n{err}")
+        return None
+    if first_run:
+        dialog = AccountDialog(
+            "Первый запуск",
+            "Пользователей ещё нет. Создайте администратора: он управляет учениками "
+            "и решает, кому можно выполнять код.",
+            "Создать администратора",
+            submit=lambda login, password, _role: register(login, password, "admin"),
+            confirm=True)
+        return dialog.user if dialog.exec_() == QDialog.Accepted else None
+
+    while True:  # вход; из него можно уйти в регистрацию и вернуться обратно
+        dialog = AccountDialog("Вход в ML Studio", "", "Войти", submit=try_login,
+                               extra_text="Нет аккаунта? Зарегистрироваться")
+        code = dialog.exec_()
+        if code == QDialog.Accepted:
+            return dialog.user
+        if code != WANTS_REGISTER:
+            return None  # окно закрыли крестиком
+        # Сам себе человек создаёт только ученика: права администратора выдаёт администратор
+        signup = AccountDialog(
+            "Регистрация",
+            "Новый аккаунт создаётся с ролью «ученик». Выполнять код разрешает администратор.",
+            "Зарегистрироваться",
+            submit=lambda login, password, _role: register(login, password, "user"),
+            confirm=True)
+        if signup.exec_() == QDialog.Accepted:
+            return signup.user  # после регистрации сразу входим
+        # отменили регистрацию - снова показываем окно входа
+
+
+class UsersBox(QGroupBox):
+    """Только для администратора: ученики, их пароли и разрешение выполнять код."""
+
+    def __init__(self, me, show_status):
+        super().__init__("Пользователи")
+        self.me = me
+        self.show_status = show_status
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Логин", "Роль", "Код разрешён"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setMinimumHeight(160)
+        self.users = []
+
+        add_btn = QPushButton("Добавить")
+        add_btn.clicked.connect(self.add_user)
+        self.code_btn = QPushButton("Разрешить / запретить код")
+        self.code_btn.clicked.connect(self.toggle_code)
+        self.password_btn = QPushButton("Сбросить пароль")
+        self.password_btn.clicked.connect(self.reset_password)
+        self.delete_btn = QPushButton("Удалить")
+        self.delete_btn.setObjectName("danger")
+        self.delete_btn.clicked.connect(self.delete_user)
+        # Кнопки работают, когда в database/db.py есть нужная функция
+        for button, name in ((self.code_btn, "set_can_run_code"), (self.password_btn, "set_password"),
+                             (self.delete_btn, "delete_user")):
+            if not hasattr(db_module, name):
+                button.setEnabled(False)
+                button.setToolTip(f"Нужна функция {name} в database/db.py")
+        buttons = QHBoxLayout()
+        for button in (add_btn, self.code_btn, self.password_btn, self.delete_btn):
+            buttons.addWidget(button)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.table)
+        layout.addLayout(buttons)
+        self.refresh()
+
+    def refresh(self):
+        if not hasattr(db_module, "list_users"):
+            self.table.setRowCount(0)
+            self.table.setToolTip("Список появится, когда в database/db.py будет функция list_users")
+            return
+        try:
+            self.users = db_module.list_users()
+        except psycopg2.Error as err:
+            logger.error("Ошибка БД: %s", err)
+            return
+        self.table.setRowCount(len(self.users))
+        for row, user in enumerate(self.users):
+            values = (user["username"], ROLE_TITLES.get(user["role"], user["role"]),
+                      "да" if user["can_run_code"] or user["role"] == "admin" else "нет")
+            for col, text in enumerate(values):
+                self.table.setItem(row, col, QTableWidgetItem(text))
+
+    def selected(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.users):
+            QMessageBox.information(self, "Пользователи", "Сначала выберите пользователя в таблице.")
+            return None
+        return self.users[row]
+
+    def add_user(self):
+        dialog = AccountDialog("Новый пользователь", "", "Создать", submit=register,
+                               confirm=True, choose_role=True, parent=self)
+        if dialog.exec_() == QDialog.Accepted:
+            self.show_status(f"Создан пользователь {dialog.user['username']}")
+            self.refresh()
+
+    def toggle_code(self):
+        user = self.selected()
+        if user is None:
+            return
+        if user["role"] == "admin":
+            QMessageBox.information(self, "Пользователи", "Администратору код разрешён всегда.")
+            return
+        allowed = not user["can_run_code"]
+        try:
+            db_module.set_can_run_code(user["id"], allowed)
+        except psycopg2.Error as err:
+            QMessageBox.critical(self, "Ошибка БД", str(err))
+            return
+        self.show_status(f"{user['username']}: код {'разрешён' if allowed else 'запрещён'}")
+        self.refresh()
+
+    def reset_password(self):
+        user = self.selected()
+        if user is None:
+            return
+        password, ok = QInputDialog.getText(self, "Сбросить пароль", f"Новый пароль для {user['username']}:",
+                                            QLineEdit.Password)
+        if not ok or not password:
+            return
+        if len(password) < 4:
+            QMessageBox.warning(self, "Пароль", "Пароль должен быть не короче 4 символов.")
+            return
+        try:
+            db_module.set_password(user["id"], hash_password(password))
+        except psycopg2.Error as err:
+            QMessageBox.critical(self, "Ошибка БД", str(err))
+            return
+        self.show_status(f"Пароль для {user['username']} изменён")
+
+    def delete_user(self):
+        user = self.selected()
+        if user is None:
+            return
+        if user["id"] == self.me["id"]:
+            QMessageBox.information(self, "Пользователи", "Нельзя удалить самого себя.")
+            return
+        if not ask_yes_no(self, "Удалить пользователя",
+                          f"Удалить {user['username']}? Его запуски останутся, но без автора."):
+            return
+        try:
+            db_module.delete_user(user["id"])
+        except psycopg2.Error as err:
+            QMessageBox.critical(self, "Ошибка БД", str(err))
+            return
+        self.show_status(f"Пользователь {user['username']} удалён")
+        self.refresh()
 
 
 # ===========================================================================
@@ -2138,7 +2491,7 @@ def theme_icon(theme):
 
 
 class SettingsTab(QWidget):
-    def __init__(self, on_threshold, on_auto, on_scale, on_theme, theme_key):
+    def __init__(self, on_threshold, on_auto, on_scale, on_theme, theme_key, user, show_status):
         super().__init__()
         self.setObjectName("page")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -2190,19 +2543,19 @@ class SettingsTab(QWidget):
         links_box.addWidget(self.ai_label)
         self.set_ai_status(0)
 
-        user = QGroupBox("Пользователь")
-        user_box = QVBoxLayout(user)
-        user_box.addWidget(QLabel(getpass.getuser()))  # имя пользователя Windows
-        note = QLabel("Локальный пользователь. Вход по паролю в этой версии не нужен.")
-        note.setObjectName("hint")
-        user_box.addWidget(note)
+        account = QGroupBox("Вы вошли как")
+        account_box = QVBoxLayout(account)
+        account_box.addWidget(QLabel(f"{user['username']} · {ROLE_TITLES[user['role']]}"))
+        self.users = UsersBox(user, show_status) if user["role"] == "admin" else None
 
         column = QVBoxLayout()
         column.addWidget(title)
         column.addWidget(look)
         column.addWidget(defaults)
         column.addWidget(links)
-        column.addWidget(user)
+        column.addWidget(account)
+        if self.users is not None:
+            column.addWidget(self.users)
         column.addStretch()
 
         layout = QHBoxLayout(self)
@@ -2451,19 +2804,17 @@ class Overlay(QWidget):
 # Главное окно
 # ===========================================================================
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, user):
         super().__init__()
+        self.user = user  # словарь из get_user: id, username, role, can_run_code
+        self.is_admin = user["role"] == "admin"
         self.setWindowTitle("ML Studio")
         self.resize(1280, 860)
         status = self.statusBar().showMessage  # передаём вкладкам функцию, а не вызываем её
 
         # QSettings хранит выбор между запусками (в Windows - в реестре, пароль туда не попадает)
         self.prefs = QSettings("MLStudio", "MLStudio")
-        theme_key = self.prefs.value("theme", DEFAULT_THEME)
-        if theme_key not in THEMES:
-            theme_key = DEFAULT_THEME
-        set_theme(theme_key)  # до создания виджетов: часть из них сразу берёт цвета из T
-        QApplication.instance().setStyleSheet(make_style())
+        theme_key = apply_saved_theme()
 
         # ----- разделы -----
         self.nocode = NoCodeTab(status, on_saved=self.refresh_experiments, on_show_code=self.show_code)
@@ -2471,6 +2822,10 @@ class MainWindow(QMainWindow):
         self.ready = ReadyModelsTab(status, get_last_trained=self.last_trained)
         self.train_tab = TrainTab(self.nocode, self.code, self.ready)
         self.history = HistoryTab(status, on_refresh=self.refresh_experiments)
+        # Права по роли: ученик сохраняет запуски на себя, видит и удаляет только свои
+        self.nocode.user_id = user["id"]
+        self.history.set_access(None if self.is_admin else user["id"])
+        self.code.set_can_run(self.is_admin or bool(user["can_run_code"]))
         self.data = DataTab(on_open=self.nocode.open_file,
                             on_example=self.nocode.load_example,
                             on_go_train=lambda: self.open_page(1))
@@ -2479,7 +2834,8 @@ class MainWindow(QMainWindow):
         self.settings = SettingsTab(on_threshold=self.nocode.set_default_threshold,
                                     on_auto=self.nocode.set_default_auto,
                                     on_scale=self.nocode.set_default_scale,
-                                    on_theme=self.apply_theme, theme_key=theme_key)
+                                    on_theme=self.apply_theme, theme_key=theme_key,
+                                    user=user, show_status=status)
 
         # QStackedWidget показывает один раздел, меню слева переключает их
         self.pages = QStackedWidget()
@@ -2511,9 +2867,9 @@ class MainWindow(QMainWindow):
             btn.setCheckable(True)
             self.nav.addButton(btn, i)
             menu.addWidget(btn)
-        user = QLabel(getpass.getuser())
-        user.setObjectName("user")
-        menu.addWidget(user)
+        who = QLabel(f"{user['username']} · {ROLE_TITLES[user['role']]}")
+        who.setObjectName("user")
+        menu.addWidget(who)
         self.nav.button(1).setChecked(True)  # стартуем с «Обучения»
         self.pages.setCurrentIndex(1)
         self.nav.idClicked.connect(self.open_page)
@@ -2577,7 +2933,8 @@ class MainWindow(QMainWindow):
     def refresh_experiments(self):
         """Перечитывает запуски из БД и обновляет «Историю» и «Настройки»."""
         try:
-            experiments = load_experiments()
+            # администратор видит все запуски, ученик - только свои
+            experiments = load_experiments(None if self.is_admin else self.user["id"])
         except psycopg2.Error:
             self.db_label.setText("● PostgreSQL: нет связи")
             self.db_label.setStyleSheet(f"color:{T['bad_fg']}; padding-right:8px")

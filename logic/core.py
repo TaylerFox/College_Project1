@@ -245,12 +245,12 @@ def find_best_model(candidates, x_train, y_train):
             "best_params": result["best_params"],
             "cv_score": result["best_score"],
         })
-    results.sort(key=lambda r: r["cv_score"], reverse=True)  # лучший - первый
+    results.sort(key=lambda r: r["cv_score"], reverse=True)
     return results
 
 
 def predict_one(model, values):
-    row = pd.DataFrame([values])  # одна строка с теми же колонками, что при обучении
+    row = pd.DataFrame([values])
     return float(model.predict_proba(row)[0][1])
 
 

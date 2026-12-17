@@ -224,3 +224,4 @@ __marimo__/
 .idea/
 config.py
 .venv/
+ml_studio.log
