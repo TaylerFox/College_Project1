@@ -58,9 +58,9 @@ def use_fake_connection(monkeypatch, cursor):
 def test_load_experiments_groups_metrics_by_experiment(monkeypatch):
     date = "2026-12-11 12:00"  # для этой функции дата - просто значение, тип не важен
     rows = [
-        (2, "knn", date, "accuracy", 0.7),
-        (2, "knn", date, "recall", 0.8),
-        (1, "logreg", date, None, None),  # запуск без метрик (LEFT JOIN даёт None)
+        (2, "knn", date, "accuracy", 0.7, "vasya"),
+        (2, "knn", date, "recall", 0.8, "vasya"),
+        (1, "logreg", date, None, None, None),  # запуск без метрик и без автора (LEFT JOIN даёт None)
     ]
     conn = use_fake_connection(monkeypatch, FakeCursor(rows=rows))
 

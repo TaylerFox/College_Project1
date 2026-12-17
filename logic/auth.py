@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import os
+import secrets
 
 ITERATIONS = 600_000
 
@@ -19,3 +20,7 @@ def check_password(password, stored):
     expected = bytes.fromhex(hash_hex)
     actual = hashlib.pbkdf2_hmac('sha256', password_bytes, salt, ITERATIONS)
     return hmac.compare_digest(expected, actual)
+
+
+def make_join_code():
+    return secrets.token_hex(3).upper()

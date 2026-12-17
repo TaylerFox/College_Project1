@@ -15,9 +15,14 @@ logging.basicConfig(
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
-    user = login_flow()  # первый запуск - создать администратора, иначе - вход
-    if user is None:     # окно входа закрыли - выходим без главного окна
-        sys.exit(0)
-    window = MainWindow(user)
-    window.show()
-    sys.exit(app.exec_())
+    while True:
+        user = login_flow()
+        if user is None:
+            break
+        window = MainWindow(user)
+        window.show()
+        app.exec_()
+        if not window.logged_out:
+            break
+        window.deleteLater()
+    sys.exit(0)

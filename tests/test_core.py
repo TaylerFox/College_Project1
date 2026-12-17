@@ -89,9 +89,10 @@ def tests_split_data_sizes():
     assert len(x_train) == 8
 
 
-def tests_save_experiment_rejects_non_dict():
+def tests_save_experiment_rejects_non_dict(fake_db):
+    fake_db()  # фейковая база: тест не зависит от того, запущен ли PostgreSQL
     with pytest.raises(TypeError):
-        save_experiment("logreg", 123)
+        save_experiment("logreg", 123, 1)
 
 
 def tests_load_data_reads_csv_and_drops_empty_rows(tmp_path):
@@ -141,7 +142,7 @@ def test_save_experiment_connection_error(monkeypatch):
     monkeypatch.setattr(db, "get_connection", fake_connection)
 
     with pytest.raises(psycopg2.OperationalError):
-        save_experiment("model", {"accuracy": 0.9})
+        save_experiment("model", {"accuracy": 0.9}, 1)
 
 
 def test_load_data_empty_file_raises(tmp_path):

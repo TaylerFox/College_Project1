@@ -23,6 +23,7 @@ import logging
 import math
 import pickle
 import tempfile
+import time
 import traceback
 import types
 import urllib.error
@@ -76,6 +77,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QShortcut,
     QSlider,
     QStackedWidget,
@@ -96,15 +98,18 @@ from sklearn.tree import DecisionTreeClassifier
 import config
 from database import db as db_module
 from database.db import (
+    create_cabinet,
     create_tables,
     create_user,
     delete_experiment,
+    get_cabinet_by_code,
     get_user,
     has_users,
+    join_cabinet,
     load_experiments,
     save_experiment,
 )
-from logic.auth import check_password, hash_password
+from logic.auth import check_password, hash_password, make_join_code
 from logic.core import (
     check_data,
     find_best_model,
@@ -2196,6 +2201,23 @@ class HistoryTab(QWidget):
 # ===========================================================================
 ROLE_TITLES = {"admin": "администратор", "user": "ученик"}
 WANTS_REGISTER = 2  # код, с которым окно входа закрывается по ссылке «Зарегистрироваться»
+MAX_LOGIN_TRIES = 5  # столько неверных паролей подряд можно ввести...
+LOCK_SECONDS = 30  # ...а потом вход закрывается на полминуты: перебор паролей становится долгим
+login_lock = {"fails": 0, "until": 0.0}  # общий счётчик на весь запуск программы
+
+
+def password_problem(password, role):
+    """Что не так с паролем (текст) или None, если пароль подходит.
+    Ученику хватает 4 символов, администратору нужен пароль посложнее."""
+    if role == "admin":
+        if len(password) < 8:
+            return "Пароль администратора должен быть не короче 8 символов."
+        if not any(ch.isdigit() for ch in password) or not any(ch.isalpha() for ch in password):
+            return "Пароль администратора должен содержать и буквы, и цифры."
+        return None
+    if len(password) < 4:
+        return "Пароль должен быть не короче 4 символов."
+    return None
 
 
 def apply_saved_theme():
@@ -2212,7 +2234,7 @@ class AccountDialog(QDialog):
     """Окно «логин + пароль». submit(логин, пароль, роль) возвращает пользователя или текст ошибки."""
 
     def __init__(self, title, intro, button_text, submit, confirm=False, choose_role=False,
-                 extra_text=None, parent=None):
+                 extra_text=None, ask_code=False, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(380)
@@ -2235,6 +2257,9 @@ class AccountDialog(QDialog):
         self.role.addItem("Ученик", "user")
         self.role.addItem("Администратор", "admin")
         self.role.setVisible(choose_role)
+        self.code = QLineEdit()
+        self.code.setPlaceholderText("Код кабинета (если дал преподаватель)")
+        self.code.setVisible(ask_code)
         self.error = QLabel("")
         self.error.setWordWrap(True)
         self.error.hide()
@@ -2250,7 +2275,7 @@ class AccountDialog(QDialog):
             text.setObjectName("hint")
             text.setWordWrap(True)
             layout.addWidget(text)
-        for widget in (self.login, self.password, self.repeat, self.role, self.error, button):
+        for widget in (self.login, self.password, self.repeat, self.role, self.code, self.error, button):
             layout.addWidget(widget)
         if extra_text:  # ссылка под кнопкой, например «Нет аккаунта? Зарегистрироваться»
             extra = QPushButton(extra_text)
@@ -2274,7 +2299,7 @@ class AccountDialog(QDialog):
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)  # хеш пароля считается ~полсекунды
         try:
-            result = self.submit(login, password, self.role.currentData())
+            result = self.submit(login, password, self.role.currentData(), self.code.text())
         except psycopg2.Error as err:
             logger.error("Ошибка БД при входе: %s", err)
             self.show_error("Нет связи с базой данных. Проверьте, что PostgreSQL запущен.")
@@ -2288,23 +2313,53 @@ class AccountDialog(QDialog):
         self.accept()
 
 
-def try_login(login, password, _role):
+def clean_code(text):
+    """« k7f2q9 » -> «K7F2Q9»: пробелы и регистр не должны мешать ученику."""
+    return text.strip().upper()
+
+
+def try_login(login, password, _role, _code=""):
+    wait = math.ceil(login_lock["until"] - time.monotonic())
+    if wait > 0:
+        return f"Слишком много неверных попыток. Подождите {wait} сек."
     user = get_user(login)
     # Одно сообщение и для «нет логина», и для «не тот пароль»: так не узнать, какие логины есть
     if user is None or not check_password(password, user["password_hash"]):
-        return "Неверный логин или пароль."
+        login_lock["fails"] += 1
+        logger.warning("Неудачная попытка входа под логином %s", login)  # пароль в журнал не пишем
+        if login_lock["fails"] >= MAX_LOGIN_TRIES:
+            login_lock["fails"] = 0
+            login_lock["until"] = time.monotonic() + LOCK_SECONDS
+            return f"Слишком много неверных попыток. Вход закрыт на {LOCK_SECONDS} сек."
+        left = MAX_LOGIN_TRIES - login_lock["fails"]
+        return f"Неверный логин или пароль. Осталось попыток: {left}."
+    login_lock["fails"] = 0
     return user
 
 
-def register(login, password, role):
-    """Создаёт пользователя (пароль хранится только как хеш) и возвращает его."""
-    if len(password) < 4:
-        return "Пароль должен быть не короче 4 символов."
+def register(login, password, role, code=""):
+    """Создаёт пользователя (пароль хранится только как хеш) и возвращает его.
+    Если указан код кабинета - сразу добавляет в этот кабинет."""
+    problem = password_problem(password, role)
+    if problem:
+        return problem
+    cabinet = None
+    code = clean_code(code)
+    if code:
+        # Код проверяем ДО создания аккаунта, чтобы из-за опечатки не остался лишний пользователь
+        cabinet = get_cabinet_by_code(code)
+        if cabinet is None:
+            return "Кабинета с таким кодом нет. Проверьте код у преподавателя."
     try:
-        create_user(login, hash_password(password), role)
+        user_id = create_user(login, hash_password(password), role)
     except psycopg2.IntegrityError:
         return "Такой логин уже есть."
-    return get_user(login)
+    user = get_user(login)
+    if cabinet is not None:
+        join_cabinet(user_id, cabinet["id"])
+        user["cabinet_id"] = cabinet["id"]
+        user["cabinet_name"] = cabinet["name"]
+    return user
 
 
 def login_flow():
@@ -2321,9 +2376,9 @@ def login_flow():
         dialog = AccountDialog(
             "Первый запуск",
             "Пользователей ещё нет. Создайте администратора: он управляет учениками "
-            "и решает, кому можно выполнять код.",
+            "и решает, кому можно выполнять код. Пароль - от 8 символов, буквы и цифры.",
             "Создать администратора",
-            submit=lambda login, password, _role: register(login, password, "admin"),
+            submit=lambda login, password, _role, _code: register(login, password, "admin"),
             confirm=True)
         return dialog.user if dialog.exec_() == QDialog.Accepted else None
 
@@ -2338,10 +2393,11 @@ def login_flow():
         # Сам себе человек создаёт только ученика: права администратора выдаёт администратор
         signup = AccountDialog(
             "Регистрация",
-            "Новый аккаунт создаётся с ролью «ученик». Выполнять код разрешает администратор.",
+            "Новый аккаунт создаётся с ролью «ученик». Если преподаватель дал код кабинета, "
+            "введите его - тогда он увидит ваши запуски.",
             "Зарегистрироваться",
-            submit=lambda login, password, _role: register(login, password, "user"),
-            confirm=True)
+            submit=lambda login, password, _role, code: register(login, password, "user", code),
+            confirm=True, ask_code=True)
         if signup.exec_() == QDialog.Accepted:
             return signup.user  # после регистрации сразу входим
         # отменили регистрацию - снова показываем окно входа
@@ -2351,11 +2407,11 @@ class UsersBox(QGroupBox):
     """Только для администратора: ученики, их пароли и разрешение выполнять код."""
 
     def __init__(self, me, show_status):
-        super().__init__("Пользователи")
+        super().__init__("Ученики моих кабинетов")
         self.me = me
         self.show_status = show_status
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Логин", "Роль", "Код разрешён"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Логин", "Роль", "Кабинет", "Код разрешён"])
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -2394,13 +2450,14 @@ class UsersBox(QGroupBox):
             self.table.setToolTip("Список появится, когда в database/db.py будет функция list_users")
             return
         try:
-            self.users = db_module.list_users()
+            self.users = db_module.list_users(self.me["id"])  # ученики моих кабинетов
         except psycopg2.Error as err:
             logger.error("Ошибка БД: %s", err)
             return
         self.table.setRowCount(len(self.users))
         for row, user in enumerate(self.users):
             values = (user["username"], ROLE_TITLES.get(user["role"], user["role"]),
+                      user.get("cabinet") or "—",
                       "да" if user["can_run_code"] or user["role"] == "admin" else "нет")
             for col, text in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(text))
@@ -2443,8 +2500,9 @@ class UsersBox(QGroupBox):
                                             QLineEdit.Password)
         if not ok or not password:
             return
-        if len(password) < 4:
-            QMessageBox.warning(self, "Пароль", "Пароль должен быть не короче 4 символов.")
+        problem = password_problem(password, user["role"])
+        if problem:
+            QMessageBox.warning(self, "Пароль", problem)
             return
         try:
             db_module.set_password(user["id"], hash_password(password))
@@ -2472,6 +2530,211 @@ class UsersBox(QGroupBox):
         self.refresh()
 
 
+class ChangePasswordDialog(QDialog):
+    """Сменить свой пароль: старый (чтобы чужой за вашим компьютером не сменил), новый и повтор."""
+
+    def __init__(self, user, parent=None):
+        super().__init__(parent)
+        self.user = user
+        self.setWindowTitle("Сменить пароль")
+        self.setMinimumWidth(380)
+        heading = QLabel("Сменить пароль")
+        heading.setObjectName("title")
+        self.old = QLineEdit()
+        self.old.setPlaceholderText("Текущий пароль")
+        self.new = QLineEdit()
+        self.new.setPlaceholderText("Новый пароль")
+        self.repeat = QLineEdit()
+        self.repeat.setPlaceholderText("Повторите новый пароль")
+        for field in (self.old, self.new, self.repeat):
+            field.setEchoMode(QLineEdit.Password)
+        self.error = QLabel("")
+        self.error.setWordWrap(True)
+        self.error.hide()
+        button = QPushButton("Сохранить")
+        button.setObjectName("primary")
+        button.setDefault(True)
+        button.clicked.connect(self.save)
+        layout = QVBoxLayout(self)
+        for widget in (heading, self.old, self.new, self.repeat, self.error, button):
+            layout.addWidget(widget)
+
+    def show_error(self, text):
+        self.error.setText(text)
+        self.error.setStyleSheet(f"color:{T['bad_fg']}")
+        self.error.show()
+
+    def save(self):
+        new = self.new.text()
+        if new != self.repeat.text():
+            self.show_error("Новые пароли не совпадают.")
+            return
+        problem = password_problem(new, self.user["role"])
+        if problem:
+            self.show_error(problem)
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)  # два хеша - около секунды
+        try:
+            fresh = get_user(self.user["username"])  # хеш берём из базы, а не из памяти
+            if fresh is None or not check_password(self.old.text(), fresh["password_hash"]):
+                self.show_error("Текущий пароль введён неверно.")
+                return
+            db_module.set_password(self.user["id"], hash_password(new))
+        except psycopg2.Error as err:
+            logger.error("Ошибка БД при смене пароля: %s", err)
+            self.show_error("Нет связи с базой данных.")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        logger.info("Пользователь %s сменил пароль", self.user["username"])
+        self.accept()
+
+
+class CabinetsBox(QGroupBox):
+    """Только для администратора: свои кабинеты (группы учеников) и коды для вступления."""
+
+    def __init__(self, me, show_status, on_change):
+        super().__init__("Мои кабинеты")
+        self.me = me
+        self.show_status = show_status
+        self.on_change = on_change  # после создания кабинета обновим историю
+        self.created = []  # кабинеты этого сеанса - если в db.py ещё нет list_cabinets
+
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Название, например ИС-21")
+        create_btn = QPushButton("Создать кабинет")
+        create_btn.setObjectName("primary")
+        create_btn.clicked.connect(self.create)
+        top = QHBoxLayout()
+        top.addWidget(self.name, 1)
+        top.addWidget(create_btn)
+
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Кабинет", "Код", "Учеников"])
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setMinimumHeight(120)
+        copy_btn = QPushButton("Скопировать код")
+        copy_btn.clicked.connect(self.copy_code)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(top)
+        layout.addWidget(self.table)
+        layout.addWidget(copy_btn, 0, Qt.AlignLeft)
+        self.refresh()
+
+    def load(self):
+        """Кабинеты из базы, а пока нет list_cabinets - созданные в этом сеансе."""
+        if hasattr(db_module, "list_cabinets"):
+            try:
+                return db_module.list_cabinets(self.me["id"])
+            except psycopg2.Error as err:
+                logger.error("Ошибка БД: %s", err)
+        return self.created
+
+    def refresh(self):
+        self.cabinets = self.load()
+        self.table.setRowCount(len(self.cabinets))
+        for row, cabinet in enumerate(self.cabinets):
+            members = cabinet.get("members")
+            values = (cabinet["name"], cabinet["join_code"], "—" if members is None else str(members))
+            for col, text in enumerate(values):
+                self.table.setItem(row, col, QTableWidgetItem(text))
+
+    def create(self):
+        name = self.name.text().strip()
+        if not name:
+            QMessageBox.information(self, "Кабинет", "Введите название кабинета.")
+            return
+        # Код случайный; если вдруг совпал с существующим (UNIQUE), пробуем другой
+        for _attempt in range(5):
+            code = make_join_code()
+            try:
+                cabinet_id = create_cabinet(name, self.me["id"], code)
+                break
+            except psycopg2.IntegrityError:
+                continue
+            except psycopg2.Error as err:
+                QMessageBox.critical(self, "Ошибка БД", str(err))
+                return
+        else:
+            QMessageBox.critical(self, "Кабинет", "Не удалось придумать свободный код. Попробуйте ещё раз.")
+            return
+        self.created.append({"id": cabinet_id, "name": name, "join_code": code, "members": None})
+        self.name.clear()
+        self.refresh()
+        self.on_change()
+        self.show_status(f"Кабинет «{name}» создан, код {code}")
+        QMessageBox.information(
+            self, "Кабинет создан",
+            f"Кабинет «{name}» создан.\n\nКод для учеников: {code}\n\n"
+            "Ученик вводит его при регистрации или в «Настройках».")
+
+    def copy_code(self):
+        row = self.table.currentRow()
+        if row < 0 or row >= len(self.cabinets):
+            QMessageBox.information(self, "Кабинет", "Сначала выберите кабинет в таблице.")
+            return
+        code = self.cabinets[row]["join_code"]
+        QApplication.clipboard().setText(code)
+        self.show_status(f"Код {code} скопирован")
+
+
+class JoinCabinetBox(QGroupBox):
+    """Для ученика: вступить в кабинет преподавателя по коду."""
+
+    def __init__(self, me, show_status):
+        super().__init__("Кабинет")
+        self.me = me
+        self.show_status = show_status
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.code = QLineEdit()
+        self.code.setPlaceholderText("Код от преподавателя, например K7F2Q9")
+        join_btn = QPushButton("Вступить")
+        join_btn.setObjectName("primary")
+        join_btn.clicked.connect(self.join)
+        self.code.returnPressed.connect(self.join)
+        row = QHBoxLayout()
+        row.addWidget(self.code, 1)
+        row.addWidget(join_btn)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.state)
+        layout.addLayout(row)
+        self.show_state()
+
+    def show_state(self):
+        if self.me.get("cabinet_name"):
+            self.state.setText(f"Вы в кабинете «{self.me['cabinet_name']}». "
+                               "Преподаватель видит ваши запуски.")
+        elif self.me.get("cabinet_id"):
+            self.state.setText("Вы состоите в кабинете. Преподаватель видит ваши запуски.")
+        else:
+            self.state.setText("Вы пока не в кабинете. Введите код, который дал преподаватель.")
+
+    def join(self):
+        code = clean_code(self.code.text())
+        if not code:
+            return
+        try:
+            cabinet = get_cabinet_by_code(code)
+            if cabinet is None:
+                QMessageBox.warning(self, "Кабинет", "Кабинета с таким кодом нет. Проверьте код.")
+                return
+            join_cabinet(self.me["id"], cabinet["id"])
+        except psycopg2.Error as err:
+            QMessageBox.critical(self, "Ошибка БД", str(err))
+            return
+        self.me["cabinet_id"] = cabinet["id"]
+        self.me["cabinet_name"] = cabinet["name"]
+        self.code.clear()
+        self.show_state()
+        self.show_status(f"Вы вступили в кабинет «{cabinet['name']}»")
+
+
 # ===========================================================================
 # Раздел «Настройки» (вместо «Личного кабинета»: входа по паролю у нас нет)
 # ===========================================================================
@@ -2491,7 +2754,8 @@ def theme_icon(theme):
 
 
 class SettingsTab(QWidget):
-    def __init__(self, on_threshold, on_auto, on_scale, on_theme, theme_key, user, show_status):
+    def __init__(self, on_threshold, on_auto, on_scale, on_theme, theme_key, user, show_status,
+                 on_cabinets=lambda: None):
         super().__init__()
         self.setObjectName("page")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -2545,8 +2809,20 @@ class SettingsTab(QWidget):
 
         account = QGroupBox("Вы вошли как")
         account_box = QVBoxLayout(account)
-        account_box.addWidget(QLabel(f"{user['username']} · {ROLE_TITLES[user['role']]}"))
+        account_row = QHBoxLayout()
+        account_row.addWidget(QLabel(f"{user['username']} · {ROLE_TITLES[user['role']]}"), 1)
+        password_btn = QPushButton("Сменить пароль")
+        password_btn.clicked.connect(lambda: self.change_password(user, show_status))
+        if not hasattr(db_module, "set_password"):
+            password_btn.setEnabled(False)
+            password_btn.setToolTip("Нужна функция set_password в database/db.py")
+        account_row.addWidget(password_btn)
+        account_box.addLayout(account_row)
         self.users = UsersBox(user, show_status) if user["role"] == "admin" else None
+        if user["role"] == "admin":
+            self.cabinets = CabinetsBox(user, show_status, on_cabinets)
+        else:
+            self.cabinets = JoinCabinetBox(user, show_status)
 
         column = QVBoxLayout()
         column.addWidget(title)
@@ -2554,13 +2830,30 @@ class SettingsTab(QWidget):
         column.addWidget(defaults)
         column.addWidget(links)
         column.addWidget(account)
+        column.addWidget(self.cabinets)
         if self.users is not None:
             column.addWidget(self.users)
         column.addStretch()
 
-        layout = QHBoxLayout(self)
-        layout.addLayout(column, 1)
-        layout.addStretch(1)
+        # У администратора блоков много - даём «Настройкам» прокрутку
+        inner = QWidget()
+        inner.setObjectName("page")
+        inner.setAttribute(Qt.WA_StyledBackground, True)
+        inner_layout = QHBoxLayout(inner)
+        inner_layout.setContentsMargins(0, 0, 8, 0)
+        inner_layout.addLayout(column, 1)
+        inner_layout.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(inner)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(scroll)
+
+    def change_password(self, user, show_status):
+        if ChangePasswordDialog(user, self).exec_() == QDialog.Accepted:
+            show_status("Пароль изменён")
 
     def pick_theme(self, key, on_theme):
         self.theme_about.setText(THEMES[key]["about"])
@@ -2808,6 +3101,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.user = user  # словарь из get_user: id, username, role, can_run_code
         self.is_admin = user["role"] == "admin"
+        self.logged_out = False  # main.py смотрит сюда: закрыли окно или вышли из аккаунта
         self.setWindowTitle("ML Studio")
         self.resize(1280, 860)
         status = self.statusBar().showMessage  # передаём вкладкам функцию, а не вызываем её
@@ -2835,7 +3129,8 @@ class MainWindow(QMainWindow):
                                     on_auto=self.nocode.set_default_auto,
                                     on_scale=self.nocode.set_default_scale,
                                     on_theme=self.apply_theme, theme_key=theme_key,
-                                    user=user, show_status=status)
+                                    user=user, show_status=status,
+                                    on_cabinets=lambda: self.refresh_experiments())
 
         # QStackedWidget показывает один раздел, меню слева переключает их
         self.pages = QStackedWidget()
@@ -2870,6 +3165,10 @@ class MainWindow(QMainWindow):
         who = QLabel(f"{user['username']} · {ROLE_TITLES[user['role']]}")
         who.setObjectName("user")
         menu.addWidget(who)
+        logout_btn = QPushButton("Выйти из аккаунта")
+        logout_btn.setObjectName("link")
+        logout_btn.clicked.connect(self.logout)
+        menu.addWidget(logout_btn)
         self.nav.button(1).setChecked(True)  # стартуем с «Обучения»
         self.pages.setCurrentIndex(1)
         self.nav.idClicked.connect(self.open_page)
@@ -2930,11 +3229,20 @@ class MainWindow(QMainWindow):
         self.open_page(1)
         self.train_tab.open_mode(1)
 
+    def logout(self):
+        """Закрывает окно; main.py увидит logged_out и снова покажет окно входа."""
+        logger.info("Пользователь %s вышел из аккаунта", self.user["username"])
+        self.logged_out = True
+        self.close()
+
     def refresh_experiments(self):
         """Перечитывает запуски из БД и обновляет «Историю» и «Настройки»."""
         try:
-            # администратор видит все запуски, ученик - только свои
-            experiments = load_experiments(None if self.is_admin else self.user["id"])
+            # администратор видит запуски учеников своих кабинетов и свои, ученик - только свои
+            if self.is_admin:
+                experiments = load_experiments(admin_id=self.user["id"])
+            else:
+                experiments = load_experiments(self.user["id"])
         except psycopg2.Error:
             self.db_label.setText("● PostgreSQL: нет связи")
             self.db_label.setStyleSheet(f"color:{T['bad_fg']}; padding-right:8px")
