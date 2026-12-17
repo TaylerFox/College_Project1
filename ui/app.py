@@ -839,14 +839,11 @@ class NoCodeTab(QWidget):
         self.board.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.board.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.board.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # все 4 строки и так видны
-        self.board_note = QLabel("Лучший выбран по оценке кросс-валидации (CV), тест в выборе не участвует.")
-        self.board_note.setObjectName("hint")
-        self.board_note.setWordWrap(True)
         self.board.hide()
-        self.board_note.hide()
 
+        # Метрики на экране не показываем (лишний мелкий текст), но их текст
+        # нужен «Спросить ИИ», поэтому label есть, просто не добавлен в layout
         self.metrics_label = QLabel("")
-        self.metrics_label.setObjectName("small")
 
         actions = QHBoxLayout()
         # Сохранить и скачать - главные действия после обучения, выделены как «Обучить»
@@ -876,9 +873,7 @@ class NoCodeTab(QWidget):
         box.addLayout(top)
         box.addSpacing(16)  # воздух между результатом и таблицей
         box.addWidget(self.board)
-        box.addWidget(self.board_note)
         box.addWidget(self.verdict)
-        box.addWidget(self.metrics_label)
         box.addStretch(1)  # свободное место уходит сюда, кнопки прижаты к низу
         box.addLayout(actions)
         return card
@@ -1133,13 +1128,10 @@ class NoCodeTab(QWidget):
         """Таблица рейтинга после автопоиска. results=None - спрятать её."""
         visible = results is not None
         self.board.setVisible(visible)
-        self.board_note.setVisible(visible)
         self.save_all_btn.setVisible(visible)
         if not visible:
             return
-        best_title = MODEL_TITLES[results[0]["name"]]
         self.big_label.setText(f"{results[0]['report']['accuracy']:.0%}")
-        self.sub_label.setText(f"лучший способ: {best_title} · {self.sub_label.text()}")
         self.board.setRowCount(len(results))
         for row, result in enumerate(results):
             values = [
@@ -1180,7 +1172,7 @@ class NoCodeTab(QWidget):
         total = int(tn + fp + fn + tp)
 
         self.big_label.setText(f"{correct / total:.0%}")
-        self.sub_label.setText(f"угадала {correct} из {total}")
+        self.sub_label.hide()  # подсказка «Загрузите таблицу…» больше не нужна
         line = ('<span style="color:{dot}">●</span>&nbsp; <b style="color:{strong}; font-size:12pt">{title}</b>'
                 '&nbsp;&nbsp;<span style="color:{small}">{details}</span>')
         self.good_label.setText(line.format(
@@ -1986,20 +1978,12 @@ class HistoryTab(QWidget):
 
         title = QLabel("История и сравнение")
         title.setObjectName("title")
-        self.stats_label = QLabel("")
-        self.stats_label.setObjectName("small")
         refresh_btn = QPushButton("Обновить")
         refresh_btn.clicked.connect(self.on_refresh)
         top = QHBoxLayout()
-        heading = QVBoxLayout()
-        heading.addWidget(title)
-        heading.addWidget(self.stats_label)
-        top.addLayout(heading)
+        top.addWidget(title)
         top.addStretch()
         top.addWidget(refresh_btn)
-
-        hint = QLabel("Отметьте запуски галочками и нажмите «Сравнить». Клик по строке тоже ставит галочку.")
-        hint.setObjectName("small")
 
         self.table = QTableWidget(0, len(self.COLUMNS))
         self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
@@ -2039,7 +2023,6 @@ class HistoryTab(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addLayout(top)
-        layout.addWidget(hint)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.action_bar)
         layout.addWidget(self.compare, 3)
@@ -2073,23 +2056,8 @@ class HistoryTab(QWidget):
                     item.setForeground(QColor(color))
                 self.table.setItem(row, col, item)
         self.table.blockSignals(False)
-        self.update_stats(experiments)
         self.update_checked()
         self.close_compare()
-
-    def update_stats(self, experiments):
-        """Короткая строка над таблицей вместо отдельного «Личного кабинета»."""
-        if not experiments:
-            self.stats_label.setText("Пока нет сохранённых запусков")
-            return
-        with_acc = [e for e in experiments if "accuracy" in e["metrics"]]
-        better = sum(1 for e in experiments if compare_with_baseline(e["metrics"])[0] == "лучше угадывания")
-        text = plural_runs(len(experiments))
-        if with_acc:
-            best = max(with_acc, key=lambda e: e["metrics"]["accuracy"])
-            text += f" · лучший: #{best['id']}, accuracy {best['metrics']['accuracy']:.3f}"
-        text += f" · лучше угадывания: {better}"
-        self.stats_label.setText(text)
 
     def toggle_row(self, row, column):
         if column == 0:
