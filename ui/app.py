@@ -32,24 +32,30 @@ from pathlib import Path
 from string import Template
 
 import joblib
+import numpy as np
 import pandas as pd
 import psycopg2
 from PyQt5.QtCore import (
     QEasingCurve,
     QPoint,
+    QPointF,
     QPropertyAnimation,
+    QRectF,
     QSettings,
     QSize,
     Qt,
     QThread,
+    QTimer,
     pyqtSignal,
 )
 from PyQt5.QtGui import (
     QColor,
     QFont,
     QIcon,
+    QImage,
     QKeySequence,
     QPainter,
+    QPen,
     QPixmap,
     QPolygon,
     QRegion,
@@ -87,12 +93,16 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.dummy import DummyClassifier
-from sklearn.ensemble import RandomForestClassifier
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
+from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 import config
@@ -205,7 +215,51 @@ MODELS = [
      lambda: RandomForestClassifier(random_state=4),
      {"randomforestclassifier__n_estimators": [50, 100]},
      "from sklearn.ensemble import RandomForestClassifier"),
+    # SVC сам не умеет вероятности: CalibratedClassifierCV учит SVC, а потом «переводит»
+    # его оценки в вероятности (в sklearn 1.10 это замена старому SVC(probability=True))
+    ("Опорные векторы", "SVM, самая широкая полоса", "svm",
+     lambda: CalibratedClassifierCV(SVC(random_state=4), ensemble=False),
+     {"calibratedclassifiercv__estimator__C": [0.1, 1, 10]},
+     "from sklearn.calibration import CalibratedClassifierCV\nfrom sklearn.svm import SVC"),
+    # Histogram-версия бустинга: делит числа на 255 корзин, поэтому быстрая даже на 20 000 строк
+    ("Градиентный бустинг", "деревья исправляют друг друга", "boosting",
+     lambda: HistGradientBoostingClassifier(random_state=4),
+     {"histgradientboostingclassifier__learning_rate": [0.05, 0.1, 0.3]},
+     "from sklearn.ensemble import HistGradientBoostingClassifier"),
+    ("Наивный Байес", "вероятности по каждому признаку", "bayes",
+     lambda: GaussianNB(),
+     {"gaussiannb__var_smoothing": [1e-9, 1e-6, 1e-3]},
+     "from sklearn.naive_bayes import GaussianNB"),
+    # max_iter - сколько раз нейросеть может пройти по всем данным, поправляя веса
+    ("Нейросеть", "MLP, слой из 32 нейронов", "mlp",
+     lambda: MLPClassifier(hidden_layer_sizes=(32,), max_iter=1000, random_state=4),
+     {"mlpclassifier__alpha": [0.0001, 0.01, 1.0]},
+     "from sklearn.neural_network import MLPClassifier"),
 ]
+# Как модель записывается в «Показать код», если просто «Класс()» не подходит
+MODEL_CODE = {
+    "svm": "CalibratedClassifierCV(SVC(), ensemble=False)",
+    "mlp": "MLPClassifier(hidden_layer_sizes=(32,), max_iter=1000, random_state=4)",
+}
+# Большие таблицы (больше 5000 строк):
+# - SVC: время обучения растёт примерно как квадрат числа строк, на 16 000 строках - около
+#   минуты даже с одной настройкой. Автопоиск его пропускает, вручную - после предупреждения;
+# - нейросеть: early_stopping откладывает 10% строк и останавливает обучение, когда на них
+#   перестаёт становиться лучше. На маленьких таблицах это вредно (10% - это 15 строк,
+#   по ним не понять, когда остановиться), а на больших - быстро и надёжно.
+BIG_TABLE_ROWS = 5000
+SLOW_ON_BIG = {"svm"}
+BIG_TABLE_GRIDS = {
+    "svm": {"calibratedclassifiercv__estimator__C": [1]},  # если всё-таки выбрали вручную
+    "mlp": {"mlpclassifier__alpha": [0.0001, 0.01], "mlpclassifier__early_stopping": [True]},
+}
+
+
+def grid_for(name, param_grid, rows):
+    """Сетка настроек с учётом размера таблицы."""
+    if rows > BIG_TABLE_ROWS and name in BIG_TABLE_GRIDS:
+        return BIG_TABLE_GRIDS[name]
+    return param_grid
 # Имя в БД -> понятное название (для Истории и Сравнения)
 MODEL_TITLES = {name: title for title, _sub, name, *_rest in MODELS}
 # Имя в БД -> вся строка из MODELS (нужно, когда способ выбрал автопоиск)
@@ -312,6 +366,46 @@ DOCS = {
 <p><b style="color:{accent_text}">Когда не стоит:</b> нужно простое объяснение каждого ответа.</p>
 <p><b>Настройка n_estimators</b> - сколько деревьев в лесу.</p>""",
 
+    "Опорные векторы (SVM)": """
+<h2>Опорные векторы (SVM)</h2>
+<p>Представьте точки двух цветов на листе. SVM проводит между ними границу так, чтобы
+<b>полоса</b> вокруг неё была как можно шире. Точки у самого края полосы и называются
+опорными векторами: только они и определяют границу.</p>
+<p><b style="color:{good_fg}">Когда брать:</b> признаков много, строк - до нескольких тысяч.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> строк десятки тысяч - время обучения растёт
+примерно как квадрат числа строк. На таблицах больше 5000 строк автопоиск SVM пропускает.</p>
+<p><b>Настройка C</b> - насколько строго наказывать точки, попавшие внутрь полосы.
+Маленькое C - полоса шире, модель проще. Большое C - граница подгоняется под каждую точку.</p>""",
+
+    "Градиентный бустинг": """
+<h2>Градиентный бустинг</h2>
+<p>Деревья учатся <b>по очереди</b>: первое делает прогноз, второе учится исправлять его ошибки,
+третье - ошибки первых двух, и так далее. Лес голосует, а бустинг шаг за шагом исправляет.</p>
+<p><b style="color:{good_fg}">Когда брать:</b> нужна максимальная точность на таблице. На соревнованиях
+по табличным данным бустинг - один из самых частых победителей.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> нужно простое объяснение каждого ответа.</p>
+<p><b>Настройка learning_rate</b> - насколько сильно каждое следующее дерево исправляет ошибки.
+Маленький шаг - точнее, но нужно больше деревьев.</p>""",
+
+    "Наивный Байес": """
+<h2>Наивный Байес</h2>
+<p>Модель считает, насколько типично каждое значение признака для каждого класса, и перемножает
+эти вероятности. «Наивный» - потому что считает признаки независимыми друг от друга,
+хотя в жизни это почти никогда не так.</p>
+<p><b style="color:{good_fg}">Когда брать:</b> нужен очень быстрый результат, данных мало.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> признаки сильно связаны (например, рост и вес).</p>
+<p><b>Настройка var_smoothing</b> - небольшая добавка, чтобы редкие значения не давали нулевых вероятностей.</p>""",
+
+    "Нейросеть (MLP)": """
+<h2>Нейросеть (MLP)</h2>
+<p>Слой из 32 «нейронов»: каждый берёт все признаки, умножает на свои веса, складывает
+и пропускает через простую нелинейную функцию. Последний нейрон собирает их ответы в вероятность.
+Веса подбираются постепенно: модель смотрит на ошибку и чуть-чуть сдвигает каждый вес в сторону,
+где ошибка меньше (градиентный спуск). Так же учатся и большие нейросети в PyTorch.</p>
+<p><b style="color:{good_fg}">Когда брать:</b> связь признаков с ответом сложная и нелинейная.</p>
+<p><b style="color:{accent_text}">Когда не стоит:</b> данных мало - нейросеть легко их запоминает.</p>
+<p><b>Настройка alpha</b> - штраф за большие веса, как у логистической регрессии.</p>""",
+
     "Метрики": """
 <h2>Метрики</h2>
 <p>Матрица ошибок: <code>[[tn, fp], [fn, tp]]</code>. Строка - правильный ответ,
@@ -351,6 +445,11 @@ DOCS = {
 <td>похожие объекты в одном классе</td></tr>
 <tr><td>Дерево решений</td><td>быстро</td><td>высокая</td><td>нужны правила «если… то…»</td></tr>
 <tr><td>Случайный лес</td><td>средне</td><td>низкая</td><td>нужна точность выше, чем у дерева</td></tr>
+<tr><td>Опорные векторы</td><td>очень медленно на больших данных</td><td>низкая</td>
+<td>много признаков, строк до нескольких тысяч</td></tr>
+<tr><td>Градиентный бустинг</td><td>быстро</td><td>низкая</td><td>нужна максимальная точность на таблице</td></tr>
+<tr><td>Наивный Байес</td><td>очень быстро</td><td>средняя</td><td>данных мало, нужен быстрый ответ</td></tr>
+<tr><td>Нейросеть</td><td>средне</td><td>низкая</td><td>связь признаков и ответа сложная</td></tr>
 </table>""",
 }
 
@@ -683,7 +782,7 @@ class NoCodeTab(QWidget):
         self.last_model = None    # последняя обученная модель
         self.last_metrics = None  # её метрики для БД
         self.last_name = None     # её имя для БД
-        self.auto_results = []    # результаты автопоиска: все 4 способа
+        self.auto_results = []    # результаты автопоиска: все способы из MODELS
         self.table_name = ""
         self.example_key = None   # ключ встроенного примера sklearn, если таблица оттуда
         self.last_view = None     # последний показанный результат - перерисуем его в новой теме
@@ -857,7 +956,7 @@ class NoCodeTab(QWidget):
         self.board.setSelectionMode(QAbstractItemView.NoSelection)
         self.board.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.board.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        self.board.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # все 4 строки и так видны
+        self.board.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)  # высоту подгоняем под число строк
         self.board.hide()
 
         # Метрики на экране не показываем (лишний мелкий текст), но их текст
@@ -872,7 +971,7 @@ class NoCodeTab(QWidget):
         self.export_btn = QPushButton("Скачать модель")
         self.export_btn.setObjectName("primary")
         self.export_btn.clicked.connect(self.export_model)
-        self.save_all_btn = QPushButton("Сохранить все 4")
+        self.save_all_btn = QPushButton(f"Сохранить все {len(MODELS)}")
         self.save_all_btn.clicked.connect(self.save_all_to_db)
         self.save_all_btn.hide()
         self.predict_btn = QPushButton("Попробовать на своём примере")
@@ -1067,6 +1166,14 @@ class NoCodeTab(QWidget):
         elif not self.threshold_box.isHidden():
             cut = self.threshold_box.value()
 
+        if not auto:
+            name = MODELS[self.model_box.currentIndex() - 1][2]
+            if name in SLOW_ON_BIG and len(self.df) > BIG_TABLE_ROWS and not ask_yes_no(
+                    self, "Долгое обучение",
+                    f"В таблице {len(self.df)} строк. Опорные векторы на таких данных учатся "
+                    "минуту и дольше, программа в это время не отвечает. Продолжить?"):
+                return
+
         # Поиск по всем способам занимает несколько секунд - показываем часики
         QApplication.setOverrideCursor(Qt.WaitCursor)
         self.show_status("Ищем лучший способ…" if auto else "Обучаем…")
@@ -1077,7 +1184,7 @@ class NoCodeTab(QWidget):
             x_train, x_test, y_train, y_test = split_data(data, target)
 
             if auto:
-                results = find_best_model(self.make_candidates(), x_train, y_train)
+                results = find_best_model(self.make_candidates(len(x_train)), x_train, y_train)
             else:
                 results = [self.train_one(MODELS[self.model_box.currentIndex() - 1], x_train, y_train)]
 
@@ -1109,14 +1216,19 @@ class NoCodeTab(QWidget):
         self.last_view = (best["report"], baseline, results if auto else None)  # для смены темы
         self.show_result(best["report"], baseline)
         self.show_board(results if auto else None)
-        self.show_status(f"Лучший способ: {MODEL_TITLES[best['name']]}" if auto
+        skipped = ""
+        if auto and len(x_train) > BIG_TABLE_ROWS:
+            skipped = " · опорные векторы пропущены: больше 5000 строк, учатся слишком долго"
+        self.show_status(f"Лучший способ: {MODEL_TITLES[best['name']]}{skipped}" if auto
                          else f"Обучено: {MODEL_TITLES[best['name']]}")
 
-    def make_candidates(self):
+    def make_candidates(self, rows):
         """Все способы из MODELS в виде (имя, pipeline, сетка) - для автопоиска."""
         candidates = []
         for _title, _sub, name, make_model, param_grid, _import in MODELS:
-            candidates.append((name, self.make_pipe(make_model), param_grid))
+            if rows > BIG_TABLE_ROWS and name in SLOW_ON_BIG:
+                continue  # слишком долго на больших таблицах
+            candidates.append((name, self.make_pipe(make_model), grid_for(name, param_grid, rows)))
         return candidates
 
     def make_pipe(self, make_model):
@@ -1129,7 +1241,7 @@ class NoCodeTab(QWidget):
         _title, _sub, name, make_model, param_grid, _import = entry
         pipe = self.make_pipe(make_model)
         if self.auto_check.isChecked():
-            result = grid_search(pipe, x_train, y_train, param_grid)
+            result = grid_search(pipe, x_train, y_train, grid_for(name, param_grid, len(x_train)))
             return {"name": name, "model": result["grid"].best_estimator_,
                     "best_params": result["best_params"], "cv_score": result["best_score"]}
         return {"name": name, "model": pipe.fit(x_train, y_train), "best_params": {}, "cv_score": None}
@@ -1287,9 +1399,9 @@ class NoCodeTab(QWidget):
         """Собирает скрипт, который повторяет текущий запуск, и открывает его в «С кодом»."""
         # Берём способ, который реально обучен (после автопоиска это победитель)
         _title, _sub, _name, _make, param_grid, import_line = MODEL_BY_NAME[self.last_name]
-        class_name = import_line.split()[-1]
+        model_code = MODEL_CODE.get(_name, f"{import_line.split()[-1]}()")
         columns = list(self.df.columns)
-        steps = f"StandardScaler(), {class_name}()" if self.scale_check.isChecked() else f"{class_name}()"
+        steps = f"StandardScaler(), {model_code}" if self.scale_check.isChecked() else model_code
         if self.example_key:  # пример из sklearn - в скрипте грузим его так же
             loader, load_line = "load_example", f"df = load_example({self.example_key!r})\n"
         else:
@@ -1308,7 +1420,7 @@ class NoCodeTab(QWidget):
         )
         if self.auto_check.isChecked():
             code += (
-                f"grid = {param_grid!r}\n"
+                f"grid = {grid_for(_name, param_grid, len(self.df))!r}\n"
                 "result = grid_search(pipe, x_train, y_train, grid)\n"
                 'print("Лучшие параметры:", result["best_params"])\n'
                 'model = result["grid"].best_estimator_\n'
@@ -1882,6 +1994,319 @@ class DataTab(QWidget):
         self.balance_note.setText(
             f"Если всем отвечать самым частым классом, угадаешь {max(share, 1 - share):.0%}. "
             "Это и есть простое угадывание: хорошая модель должна быть лучше.")
+
+
+# ===========================================================================
+# Раздел «Рисование»: холст, на котором модель угадывает нарисованную цифру
+# ===========================================================================
+CANVAS_SIZE = 280  # холст 280×280: в 35 раз больше картинки 8×8 из набора
+PEN_WIDTH = 30     # толстое перо, как маркер: в load_digits линии толстые (цифра «1» - полоса в 2 клетки из 8)
+
+
+class DrawCanvas(QWidget):
+    """Холст для рисования мышкой. Рисунок хранится в QImage, где важна только прозрачность:
+    0 - пусто, 255 - закрашено. Цвет пера берётся из темы только при показе."""
+
+    def __init__(self, on_drawn):
+        super().__init__()
+        self.on_drawn = on_drawn  # вызываем, когда отпустили кнопку мыши - можно угадывать
+        self.setFixedSize(CANVAS_SIZE, CANVAS_SIZE)
+        self.setCursor(Qt.CrossCursor)
+        self.image = QImage(CANVAS_SIZE, CANVAS_SIZE, QImage.Format_ARGB32_Premultiplied)
+        self.last_point = None
+        self.clear()
+
+    def clear(self):
+        self.image.fill(Qt.transparent)
+        self.update()
+
+    def is_empty(self):
+        return self.ink().max() == 0
+
+    def ink(self):
+        """Рисунок как массив numpy 280×280 из чисел 0..1 - его и получает drawing_to_digit."""
+        alpha = self.image.convertToFormat(QImage.Format_Alpha8)
+        ptr = alpha.constBits()
+        ptr.setsize(alpha.sizeInBytes())
+        # bytesPerLine бывает больше ширины (строки выравниваются), поэтому обрезаем до 280
+        rows = np.frombuffer(ptr, dtype=np.uint8).reshape(CANVAS_SIZE, alpha.bytesPerLine())
+        return rows[:, :CANVAS_SIZE] / 255.0
+
+    def draw_line(self, start, end):
+        painter = QPainter(self.image)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("white"), PEN_WIDTH, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        if start == end:
+            painter.drawPoint(start)  # линию нулевой длины Qt не рисует, а точку - да
+        else:
+            painter.drawLine(start, end)
+        painter.end()
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.last_point = event.pos()
+            self.draw_line(self.last_point, self.last_point)  # точка от одного клика
+
+    def mouseMoveEvent(self, event):
+        if self.last_point is not None:
+            self.draw_line(self.last_point, event.pos())
+            self.last_point = event.pos()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self.last_point is not None:
+            self.last_point = None
+            self.on_drawn()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(T["border"]), 1))
+        painter.setBrush(QColor(T["raised"]))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10)
+        # Красим рисунок в цвет темы: SourceIn оставляет цвет только там, где рисунок не прозрачный
+        colored = QImage(self.image)
+        tint = QPainter(colored)
+        tint.setCompositionMode(QPainter.CompositionMode_SourceIn)
+        tint.fillRect(colored.rect(), QColor(T["text"]))
+        tint.end()
+        painter.drawImage(0, 0, colored)
+        if self.is_empty():
+            painter.setPen(QColor(T["muted"]))
+            painter.drawText(self.rect(), Qt.AlignCenter, "Нарисуйте цифру\nот 0 до 9")
+
+
+class PixelGrid(QWidget):
+    """Картинка 8×8 крупно: так рисунок выглядит для модели (числа 0..16 -> яркость)."""
+
+    def __init__(self):
+        super().__init__()
+        self.image = None
+        self.setFixedSize(168, 168)  # 8 клеток по 21 пикселю
+
+    def set_image(self, image):
+        self.image = None if image is None else np.asarray(image, dtype=float)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        cell = self.width() / 8
+        painter.fillRect(self.rect(), QColor(T["raised"]))
+        ink = QColor(T["accent"])
+        for row in range(8):
+            for col in range(8):
+                value = 0.0 if self.image is None else self.image[row, col]
+                if value > 0:
+                    ink.setAlphaF(min(value / 16, 1.0))
+                    painter.fillRect(QRectF(col * cell, row * cell, cell, cell), ink)
+        painter.setPen(QPen(QColor(T["border"]), 1))
+        for i in range(9):
+            painter.drawLine(QPointF(i * cell, 0), QPointF(i * cell, self.height()))
+            painter.drawLine(QPointF(0, i * cell), QPointF(self.width(), i * cell))
+
+
+class ProbabilityBars(QWidget):
+    """Десять полосок: насколько модель уверена, что это 0, 1, …, 9."""
+
+    def __init__(self):
+        super().__init__()
+        self.probabilities = None
+        self.setFixedWidth(320)
+        self.setFixedHeight(10 * 24)
+
+    def set_probabilities(self, probabilities):
+        self.probabilities = probabilities
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        best = None if self.probabilities is None else int(np.argmax(self.probabilities))
+        label_w, value_w, row_h = 22, 52, 24
+        bar_w = self.width() - label_w - value_w
+        for digit in range(10):
+            y = digit * row_h
+            p = 0.0 if self.probabilities is None else self.probabilities[digit]
+            color = QColor(T["accent"]) if digit == best else QColor(T["muted"])
+            painter.setPen(QColor(T["accent_text"] if digit == best else T["text"]))
+            painter.drawText(QRectF(0, y, label_w, row_h), Qt.AlignVCenter | Qt.AlignLeft, str(digit))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(T["raised"]))
+            painter.drawRoundedRect(QRectF(label_w, y + 6, bar_w, row_h - 12), 4, 4)
+            if p > 0:
+                painter.setBrush(color)
+                painter.drawRoundedRect(QRectF(label_w, y + 6, max(bar_w * p, 4), row_h - 12), 4, 4)
+            painter.setPen(QColor(T["text"] if digit == best else T["muted"]))
+            painter.drawText(QRectF(label_w + bar_w, y, value_w, row_h), Qt.AlignVCenter | Qt.AlignRight,
+                             f"{p:.0%}")
+
+
+class DrawTab(QWidget):
+    """Нарисуйте цифру - модель, обученная на load_digits, скажет, что это."""
+
+    def __init__(self, show_status):
+        super().__init__()
+        self.setObjectName("page")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.show_status = show_status
+        self.trained = None  # словарь из train_digit_model; учим при первом открытии раздела
+
+        title = QLabel("Рисование")
+        title.setObjectName("title")
+        self.model_info = QLabel("Модель ещё не обучена")
+        self.model_info.setObjectName("hint")
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch()
+        header.addWidget(self.model_info)
+
+        self.canvas = DrawCanvas(on_drawn=self.recognize)
+        clear_btn = QPushButton("Очистить")
+        clear_btn.clicked.connect(self.clear)
+        sample_btn = QPushButton("Картинка из набора")
+        sample_btn.setToolTip("Случайная цифра из тестовой части load_digits, которую модель не видела")
+        sample_btn.clicked.connect(self.show_sample)
+        buttons = QHBoxLayout()
+        buttons.addWidget(clear_btn)
+        buttons.addWidget(sample_btn)
+        buttons.addStretch()
+        left = QVBoxLayout()
+        left.addWidget(self.canvas)
+        left.addLayout(buttons)
+        left.addStretch()
+
+        self.answer = QLabel("—")
+        self.answer.setObjectName("bignum")
+        self.answer_note = QLabel("Нарисуйте цифру слева и отпустите кнопку мыши")
+        self.answer_note.setWordWrap(True)
+        self.bars = ProbabilityBars()
+        self.grid = PixelGrid()
+        grid_title = QLabel("Что видит модель: 8×8, как в наборе")
+        grid_title.setObjectName("caption")
+        right = QVBoxLayout()
+        right.addWidget(self.answer)
+        right.addWidget(self.answer_note)
+        right.addSpacing(8)
+        right.addWidget(self.bars)
+        right.addSpacing(12)
+        right.addWidget(grid_title)
+        right.addWidget(self.grid)
+        right.addStretch()
+
+        body = QHBoxLayout()
+        body.addLayout(left)
+        body.addSpacing(40)
+        body.addLayout(right)
+        body.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.addLayout(header)
+        layout.addSpacing(8)
+        layout.addLayout(body)
+
+    def digits_module(self):
+        """logic/digits.py пишется отдельно: пока его нет, раздел объясняет, чего не хватает."""
+        try:
+            from logic import digits
+        except ImportError as err:
+            self.answer_note.setText(f"Нужен файл logic/digits.py ({err})")
+            return None
+        missing = [name for name in ("train_digit_model", "drawing_to_digit", "predict_digit")
+                   if not hasattr(digits, name)]
+        if missing:
+            self.answer_note.setText("В logic/digits.py не хватает: " + ", ".join(missing))
+            return None
+        return digits
+
+    def ensure_model(self):
+        """Учим модель один раз - при первом открытии раздела (около секунды)."""
+        if self.trained is not None:
+            return True
+        digits = self.digits_module()
+        if digits is None:
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.show_status("Учим модель на рукописных цифрах…")
+        QApplication.processEvents()
+        try:
+            self.trained = digits.train_digit_model()
+        except Exception as err:  # чужой код логики: показываем любую ошибку, а не падаем
+            logger.error("Не удалось обучить модель цифр: %s", err)
+            self.answer_note.setText(f"Не удалось обучить модель: {err}")
+            return False
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.model_info.setText(f"Нейросеть · точность на тесте {self.trained['accuracy']:.1%}")
+        self.show_status("Модель для цифр готова")
+        return True
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self.ensure_model)  # сначала показать раздел, потом учить
+
+    def clear(self):
+        self.canvas.clear()
+        self.answer.setText("—")
+        self.answer_note.setText("Нарисуйте цифру слева и отпустите кнопку мыши")
+        self.bars.set_probabilities(None)
+        self.grid.set_image(None)
+
+    def show_prediction(self, image, true_digit=None):
+        digits = self.digits_module()
+        if digits is None or not self.ensure_model():
+            return
+        try:
+            digit, probabilities = digits.predict_digit(self.trained["model"], image)
+        except Exception as err:
+            logger.error("Ошибка прогноза цифры: %s", err)
+            self.answer_note.setText(f"Ошибка прогноза: {err}")
+            return
+        self.grid.set_image(image)
+        self.bars.set_probabilities(probabilities)
+        self.answer.setText(str(digit))
+        note = f"Уверенность {probabilities[digit]:.0%}"
+        if true_digit is not None:
+            note += (f" · правильный ответ {true_digit} ✓" if digit == true_digit
+                     else f" · правильный ответ {true_digit}, модель ошиблась")
+        self.answer_note.setText(note)
+
+    def recognize(self):
+        digits = self.digits_module()
+        if digits is None or not self.ensure_model():
+            return
+        try:
+            image = digits.drawing_to_digit(self.canvas.ink())
+        except ValueError as err:  # например, пустой холст
+            self.answer_note.setText(str(err))
+            return
+        except Exception as err:
+            logger.error("Ошибка drawing_to_digit: %s", err)
+            self.answer_note.setText(f"Ошибка в drawing_to_digit: {err}")
+            return
+        if image is None or np.shape(image) != (8, 8):
+            self.answer_note.setText(f"drawing_to_digit должна вернуть картинку 8×8, "
+                                     f"а вернула {None if image is None else np.shape(image)}")
+            return
+        self.show_prediction(image)
+
+    def show_sample(self):
+        if not self.ensure_model():
+            return
+        if "test_images" in self.trained:
+            images, labels = self.trained["test_images"], self.trained["test_labels"]
+            note = ""
+        else:  # train_digit_model не вернула тестовые картинки - берём весь набор
+            from sklearn.datasets import load_digits
+            data = load_digits()
+            images, labels = data.images, data.target
+            note = " (из всего набора: модель могла видеть её при обучении)"
+        index = int(np.random.randint(len(images)))
+        self.canvas.clear()
+        self.show_prediction(images[index], int(labels[index]))
+        self.answer_note.setText(self.answer_note.text() + note)
+
+    def restyle(self):
+        for widget in (self.canvas, self.grid, self.bars):
+            widget.update()
 
 
 # ===========================================================================
@@ -3125,6 +3550,7 @@ class MainWindow(QMainWindow):
                             on_go_train=lambda: self.open_page(1))
         self.nocode.on_data_changed = self.data.show_data  # загрузили таблицу - «Данные» обновятся
         self.docs = DocsTab()
+        self.draw = DrawTab(status)
         self.settings = SettingsTab(on_threshold=self.nocode.set_default_threshold,
                                     on_auto=self.nocode.set_default_auto,
                                     on_scale=self.nocode.set_default_scale,
@@ -3134,7 +3560,7 @@ class MainWindow(QMainWindow):
 
         # QStackedWidget показывает один раздел, меню слева переключает их
         self.pages = QStackedWidget()
-        for page in (self.data, self.train_tab, self.history, self.docs, self.settings):
+        for page in (self.data, self.train_tab, self.draw, self.history, self.docs, self.settings):
             wrapper = page_widget()  # отступы вокруг раздела
             wrapper_layout = QVBoxLayout(wrapper)
             wrapper_layout.setContentsMargins(20, 16, 28, 16)
@@ -3153,9 +3579,11 @@ class MainWindow(QMainWindow):
         menu.addWidget(brand)
         menu.addSpacing(16)
         self.nav = QButtonGroup(self)  # нажата может быть только одна кнопка меню
-        self.nav_titles = ["Данные", "Обучение", "История и сравнение", "Документация", "Настройки"]
+        self.nav_titles = ["Данные", "Обучение", "Рисование", "История и сравнение", "Документация",
+                           "Настройки"]
+        self.settings_index = self.nav_titles.index("Настройки")
         for i, title in enumerate(self.nav_titles):
-            if i == 4:
+            if i == self.settings_index:
                 menu.addStretch()  # «Настройки» прижаты к низу, как в дизайне
             btn = QPushButton(title)
             btn.setObjectName("navbtn")
@@ -3214,6 +3642,7 @@ class MainWindow(QMainWindow):
         self.prefs.setValue("theme", key)
         self.docs.show_article()           # статьи с цветами новой темы
         self.nocode.restyle()              # результат обучения - тоже
+        self.draw.restyle()                # холст и полоски вероятностей
         self.refresh_experiments()         # история перекрасит «лучше / хуже угадывания»
         self.ai_button.update()            # нарисованные виджеты перерисуются
         self.statusBar().showMessage(f"Тема: {T['name']}")
@@ -3221,7 +3650,7 @@ class MainWindow(QMainWindow):
     def open_page(self, index):
         self.nav.button(index).setChecked(True)
         self.pages.setCurrentIndex(index)
-        if index == 4:  # в «Настройках» показываем свежий счётчик вопросов ИИ
+        if index == self.settings_index:  # в «Настройках» показываем свежий счётчик вопросов ИИ
             self.settings.set_ai_status(self.ai_panel.asked)
 
     def show_code(self, code):
