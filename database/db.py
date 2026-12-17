@@ -23,6 +23,13 @@ def create_tables():
     conn = get_connection()
     cur = conn.cursor()
     try:
+        cur.execute("""CREATE TABLE IF NOT EXISTS users (
+                    id SERIAL PRIMARY KEY,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
+                    can_run_code BOOLEAN DEFAULT FALSE
+                )""")
         cur.execute("""CREATE TABLE IF NOT EXISTS experiments (
             id SERIAL PRIMARY KEY,
             model_name TEXT,
@@ -34,6 +41,8 @@ def create_tables():
             metric_name TEXT,
             value REAL
         )""")
+        cur.execute("ALTER TABLE experiments ADD COLUMN IF NOT EXISTS user_id "
+                    "INTEGER REFERENCES users(id) ON DELETE SET NULL")
         conn.commit()
     except psycopg2.Error as err:
         conn.rollback()
