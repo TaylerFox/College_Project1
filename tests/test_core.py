@@ -68,8 +68,8 @@ def tests_grid_search_returns_best_params():
     x = pd.DataFrame({"a": range(10), "b": [1, 0] * 5})
     y = pd.Series([0] * 5 + [1] * 5)
     pipe = make_pipeline(StandardScaler(), LogisticRegression())
-    result = grid_search(pipe, x, y, {"logisticregression__C": [0.1]})
-    assert result["best_params"] == {"logisticregression__C": 0.1}
+    result = grid_search(pipe, x, y, {"logisticregression__alpha": [10.0]})
+    assert result["best_params"] == {"logisticregression__alpha": 10.0}
     assert set(result) == {"grid", "best_params", "best_score"}
 
 
@@ -125,7 +125,7 @@ def tests_compare_models_uses_class_name_as_key():
 
 
 def tests_cross_validate_model_returns_text():
-    df = pd.DataFrame({"a": range(10), "y": [1] * 7 + [0] * 3})
+    df = pd.DataFrame({"a": range(10), "y": [1] * 5 + [0] * 5})
     text = cross_validate_model(DummyClassifier(strategy="most_frequent"), df, "y")
     assert "Среднее" in text
 
@@ -168,7 +168,7 @@ def test_grid_search_too_few_rows_raises():
     x = np.array([[1.0], [2.0], [3.0]])
     y = np.array([0, 1, 0])
     with pytest.raises(ValueError):
-        grid_search(LogisticRegression(), x, y, {"C": [1]})
+        grid_search(LogisticRegression(), x, y, {"alpha": [1.0]})
 
 
 def test_train_model_mismatched_lengths_raises():

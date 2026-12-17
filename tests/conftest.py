@@ -1,7 +1,7 @@
 """Общие заготовки для тестов. pytest сам находит этот файл и даёт его фикстуры всем тестам."""
 import pytest
 
-from database import db
+import database.db as db
 
 
 class FakeCursor:

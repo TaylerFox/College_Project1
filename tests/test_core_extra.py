@@ -61,7 +61,7 @@ def test_find_best_model_sorted_by_cv_score():
     candidates = [
         ("Угадайка", make_pipeline(DummyClassifier(strategy="most_frequent")), {}),
         ("Логистическая регрессия", make_pipeline(StandardScaler(), LogisticRegression()),
-         {"logisticregression__C": [1.0]}),
+         {"logisticregression__alpha": [1.0]}),
     ]
     results = find_best_model(candidates, x, y)
     assert [r["name"] for r in results] == ["Логистическая регрессия", "Угадайка"]

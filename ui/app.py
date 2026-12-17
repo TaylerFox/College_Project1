@@ -191,7 +191,7 @@ AI_SYSTEM_PROMPT = (
 MODELS = [
     ("Простой", "логистическая регрессия", "logreg",
      lambda: LogisticRegression(),
-     {"logisticregression__C": [0.001, 0.01, 0.1, 1, 10, 100]},
+     {"logisticregression__alpha": [0.01, 0.1, 1, 10, 100, 1000]},
      "from sklearn.linear_model import LogisticRegression"),
     ("По соседям", "KNN", "knn",
      lambda: KNeighborsClassifier(),
@@ -250,7 +250,7 @@ df = df[["Pclass", "Age", "SibSp", "Parch", "Fare", "Survived"]]
 x_train, x_test, y_train, y_test = split_data(df, "Survived")
 
 pipe = make_pipeline(StandardScaler(), LogisticRegression())
-grid = {"logisticregression__C": [0.001, 0.01, 0.1, 1, 10, 100]}
+grid = {"logisticregression__alpha": [0.01, 0.1, 1, 10, 100, 1000]}
 result = grid_search(pipe, x_train, y_train, grid)
 print("Лучшие параметры:", result["best_params"], "CV:", round(result["best_score"], 3))
 
@@ -282,8 +282,8 @@ DOCS = {
 данных немного.</p>
 <p><b style="color:{accent_text}">Когда не стоит:</b> связь признаков с ответом сложная,
 не «чем больше, тем лучше».</p>
-<p><b>Настройка C.</b> Маленькое C - модель осторожная и простая. Большое C - модель подгоняется
-под данные и может их запомнить вместо того, чтобы учиться.</p>""",
+<p><b>Настройка alpha.</b> Большое alpha - модель осторожная и простая. Маленькое alpha - модель
+подгоняется под данные и может их запомнить вместо того, чтобы учиться.</p>""",
 
     "По соседям (KNN)": """
 <h2>По соседям (KNN)</h2>
