@@ -1999,8 +1999,10 @@ class DataTab(QWidget):
 # ===========================================================================
 # Раздел «Рисование»: холст, на котором модель угадывает нарисованную цифру
 # ===========================================================================
-CANVAS_SIZE = 280  # холст 280×280: в 35 раз больше картинки 8×8 из набора
-PEN_WIDTH = 30     # толстое перо, как маркер: в load_digits линии толстые (цифра «1» - полоса в 2 клетки из 8)
+CANVAS_SIZE = 420  # холст 420×420; размеры ниже считаются от него, чтобы при смене всё осталось в пропорции
+GUIDE_MARGIN = CANVAS_SIZE * 3 // 28  # пунктирная рамка: рисунок у самого края обрезается, и модель видит не ту форму
+MIN_DRAWING = CANVAS_SIZE // 7  # рисунок меньше седьмой части холста после обрезки раздуется в кляксу - просим крупнее
+PEN_WIDTH = CANVAS_SIZE * 3 // 28  # толстое перо (30 на холсте 280), как маркер: в load_digits линии толстые (цифра «1» - полоса в 2 клетки из 8)
 
 
 class DrawCanvas(QWidget):
@@ -2070,10 +2072,23 @@ class DrawCanvas(QWidget):
         tint.setCompositionMode(QPainter.CompositionMode_SourceIn)
         tint.fillRect(colored.rect(), QColor(T["text"]))
         tint.end()
+        guide = QPen(QColor(T["muted"]), 1, Qt.DashLine)
+        painter.setPen(guide)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(QRectF(self.rect()).adjusted(GUIDE_MARGIN, GUIDE_MARGIN, -GUIDE_MARGIN, -GUIDE_MARGIN))
         painter.drawImage(0, 0, colored)
         if self.is_empty():
             painter.setPen(QColor(T["muted"]))
-            painter.drawText(self.rect(), Qt.AlignCenter, "Нарисуйте цифру\nот 0 до 9")
+            painter.drawText(self.rect(), Qt.AlignCenter, "Нарисуйте цифру\nвнутри рамки")
+
+    def drawing_size(self):
+        """Больший из размеров рисунка в пикселях (ширина или высота), 0 - если пусто."""
+        filled = self.ink() > 0.5
+        if not filled.any():
+            return 0
+        rows = np.where(filled.any(axis=1))[0]
+        cols = np.where(filled.any(axis=0))[0]
+        return max(rows[-1] - rows[0], cols[-1] - cols[0]) + 1
 
 
 class PixelGrid(QWidget):
@@ -2082,7 +2097,7 @@ class PixelGrid(QWidget):
     def __init__(self):
         super().__init__()
         self.image = None
-        self.setFixedSize(168, 168)  # 8 клеток по 21 пикселю
+        self.setFixedSize(240, 240)  # 8 клеток по 30 пикселей
 
     def set_image(self, image):
         self.image = None if image is None else np.asarray(image, dtype=float)
@@ -2111,8 +2126,8 @@ class ProbabilityBars(QWidget):
     def __init__(self):
         super().__init__()
         self.probabilities = None
-        self.setFixedWidth(320)
-        self.setFixedHeight(10 * 24)
+        self.setFixedWidth(380)
+        self.setFixedHeight(10 * 30)
 
     def set_probabilities(self, probabilities):
         self.probabilities = probabilities
@@ -2122,7 +2137,7 @@ class ProbabilityBars(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         best = None if self.probabilities is None else int(np.argmax(self.probabilities))
-        label_w, value_w, row_h = 22, 52, 24
+        label_w, value_w, row_h = 26, 56, 30
         bar_w = self.width() - label_w - value_w
         for digit in range(10):
             y = digit * row_h
@@ -2272,6 +2287,13 @@ class DrawTab(QWidget):
     def recognize(self):
         digits = self.digits_module()
         if digits is None or not self.ensure_model():
+            return
+        size = self.canvas.drawing_size()
+        if 0 < size < MIN_DRAWING:
+            self.answer.setText("—")
+            self.bars.set_probabilities(None)
+            self.grid.set_image(None)
+            self.answer_note.setText("Рисунок слишком маленький - нарисуйте цифру крупнее, почти на всю рамку")
             return
         try:
             image = digits.drawing_to_digit(self.canvas.ink())
