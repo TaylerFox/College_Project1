@@ -121,6 +121,7 @@ from database.db import (
 )
 from logic.auth import check_password, hash_password, make_join_code
 from logic.passport import load_passport, save_passport
+from logic.session import get_user_state, load_session, save_session, set_user_state
 from logic.core import (
     check_data,
     find_best_model,
@@ -1418,6 +1419,50 @@ class NoCodeTab(QWidget):
     def set_default_scale(self, checked):
         self.scale_check.setChecked(checked)
 
+    # ---------- сессия (session.json) ----------
+    def session_state(self):
+        """Что запомнить до следующего запуска. Пустой словарь - запоминать нечего."""
+        if self.df is None:
+            return {}
+        if self.example_key:
+            table = {"kind": "example", "key": self.example_key, "name": self.table_name}
+        elif self.source == TITANIC_URL:
+            table = {"kind": "example", "key": "titanic", "name": self.table_name}
+        else:
+            table = {"kind": "file", "path": self.source, "name": self.table_name}
+        state = {"table": table, "target": self.target_box.currentText(),
+                 "model_index": self.model_box.currentIndex(), "threshold": self.slider.value()}
+        if not self.positive_box.isHidden():
+            state["positive"] = self.positive_box.currentText()
+        if not self.threshold_box.isHidden():
+            state["cut"] = self.threshold_box.value()
+        return state
+
+    def restore_state(self, state):
+        """Обратно к session_state: открывает ту же таблицу и выставляет те же настройки."""
+        table = state.get("table") or {}
+        if table.get("kind") == "example":
+            self.load_example(table["key"], table.get("name", table["key"]))
+        elif table.get("kind") == "file":
+            path = table["path"]
+            if not (path.startswith("http") or Path(path).exists()):
+                return  # файл с тех пор удалили или перенесли - просто не открываем
+            self.load_table(path, table.get("name", path))
+        if self.df is None:
+            return  # таблица не загрузилась (например, нет интернета)
+        if state.get("target") in self.df.columns:
+            self.target_box.setCurrentText(state["target"])
+        if "positive" in state:
+            index = self.positive_box.findText(state["positive"])
+            if index >= 0:
+                self.positive_box.setCurrentIndex(index)
+        if "cut" in state:
+            self.threshold_box.setValue(float(state["cut"]))
+        if 0 <= state.get("model_index", -1) < self.model_box.count():
+            self.model_box.setCurrentIndex(state["model_index"])
+        if "threshold" in state:
+            self.slider.setValue(int(state["threshold"]))
+
     # ---------- загрузка данных ----------
     def pick_table(self, index):
         key = self.table_box.itemData(index)
@@ -1482,6 +1527,11 @@ class NoCodeTab(QWidget):
         id_columns = [col for col in numeric.columns
                       if pd.api.types.is_integer_dtype(numeric[col]) and numeric[col].nunique() == len(numeric)]
         numeric = numeric.drop(columns=id_columns)
+        # Строки с пропусками убираем только сейчас, когда текстовые столбцы уже отброшены:
+        # иначе пустой Cabin у Титаника выкинул бы 708 строк из 891, хотя Cabin нам не нужен
+        before = len(numeric)
+        numeric = numeric.dropna()
+        self.dropped_rows = before - len(numeric)
         if numeric.shape[1] < 2:
             QMessageBox.warning(self, "Мало данных", "Нужно хотя бы два числовых столбца.")
             return
@@ -1502,6 +1552,8 @@ class NoCodeTab(QWidget):
 
         self.data_changed()
         warnings = check_data(numeric, self.target_box.currentText())
+        if self.dropped_rows:
+            warnings.insert(0, f"убраны строки с пропусками: {self.dropped_rows}")
         if warnings:
             self.show_status("Предупреждения: " + "; ".join(warnings))
         else:
@@ -3430,6 +3482,15 @@ def register(login, password, role, code=""):
     return user
 
 
+def read_session():
+    """session.json - временные данные. Если он битый, не мешаем работать: начинаем с чистого."""
+    try:
+        return load_session()
+    except (OSError, ValueError) as err:
+        logger.warning("session.json не прочитан, начинаем заново: %s", err)
+        return {"last_user": None, "users": {}}
+
+
 def login_flow():
     """Первый запуск - создать администратора, иначе - вход. Возвращает пользователя или None."""
     apply_saved_theme()
@@ -3453,6 +3514,10 @@ def login_flow():
     while True:  # вход; из него можно уйти в регистрацию и вернуться обратно
         dialog = AccountDialog("Вход в ML Studio", "", "Войти", submit=try_login,
                                extra_text="Нет аккаунта? Зарегистрироваться")
+        last_user = read_session().get("last_user")  # логин из session.json, пароль не храним
+        if last_user:
+            dialog.login.setText(last_user)
+            QTimer.singleShot(0, dialog.password.setFocus)  # сразу вводить пароль
         code = dialog.exec_()
         if code == QDialog.Accepted:
             return dialog.user
@@ -4211,6 +4276,7 @@ class MainWindow(QMainWindow):
 
         # QSettings хранит выбор между запусками (в Windows - в реестре, пароль туда не попадает)
         self.prefs = QSettings("MLStudio", "MLStudio")
+        self.session = read_session()  # временные данные из session.json
         theme_key = apply_saved_theme()
 
         # ----- разделы -----
@@ -4309,6 +4375,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.db_label)
         self.refresh_experiments()
         status("Готово")
+        QTimer.singleShot(0, self.restore_session)  # сначала показать окно, потом грузить таблицу
 
     # ---------- связь между вкладками ----------
     def last_trained(self):
@@ -4337,6 +4404,36 @@ class MainWindow(QMainWindow):
         self.code.set_code(code)
         self.open_page(1)
         self.train_tab.open_mode(1)
+
+    # ---------- сессия: session.json ----------
+    def restore_session(self):
+        """После запуска открываем то, на чём пользователь остановился в прошлый раз."""
+        state = get_user_state(self.session, self.user["username"])
+        if not state:
+            return
+        try:
+            self.nocode.restore_state(state)
+        # Файл могли поправить руками: не хватает ключа или не тот тип - просто пропускаем
+        except (KeyError, TypeError, ValueError, AttributeError) as err:
+            logger.warning("Сессия не восстановлена: %s", err)
+            return
+        if self.nocode.df is not None:
+            self.statusBar().showMessage(
+                f"Восстановлена прошлая сессия: {self.nocode.table_name} · {self.nocode.target_box.currentText()}")
+
+    def save_session_file(self):
+        """Перед закрытием запоминаем состояние. Ничего не открывали - оставляем прошлое."""
+        state = self.nocode.session_state() or get_user_state(self.session, self.user["username"])
+        set_user_state(self.session, self.user["username"], state)
+        try:
+            save_session(self.session)
+        except (OSError, TypeError, ValueError) as err:
+            logger.error("Не удалось сохранить session.json: %s", err)
+
+    def closeEvent(self, event):
+        # Срабатывает и при крестике, и при «Выйти из аккаунта» (logout вызывает close)
+        self.save_session_file()
+        super().closeEvent(event)
 
     def logout(self):
         """Закрывает окно; main.py увидит logged_out и снова покажет окно входа."""
