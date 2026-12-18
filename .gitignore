@@ -225,3 +225,4 @@ __marimo__/
 config.py
 .venv/
 ml_studio.log
+*.dump
