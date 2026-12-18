@@ -2,7 +2,6 @@ import json
 import os
 from pathlib import Path
 
-
 SESSION_FILE = Path(__file__).resolve().parent.parent / "session.json"
 
 

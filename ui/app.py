@@ -120,8 +120,6 @@ from database.db import (
     save_experiment,
 )
 from logic.auth import check_password, hash_password, make_join_code
-from logic.passport import load_passport, save_passport
-from logic.session import get_user_state, load_session, save_session, set_user_state
 from logic.core import (
     check_data,
     find_best_model,
@@ -132,6 +130,8 @@ from logic.core import (
     split_data,
     threshold_report,
 )
+from logic.passport import load_passport, save_passport
+from logic.session import get_user_state, load_session, save_session, set_user_state
 
 logger = logging.getLogger(__name__)
 
@@ -4117,7 +4117,7 @@ class AiWorker(QThread):
             self.failed.emit(str(err))
         except (KeyError, IndexError, TypeError):  # ответ пришёл в неожиданном формате
             self.failed.emit("Не удалось прочитать ответ сервиса.")
-        except Exception as err:  # noqa: BLE001 - ошибка в фоновом потоке иначе закрывает всю программу
+        except Exception as err:
             logger.exception("Неожиданная ошибка при запросе к ИИ")
             self.failed.emit(f"Ошибка при запросе к ИИ: {err}")
 

@@ -8,7 +8,7 @@
         "name": "Диабет"
       },
       "target": "target",
-      "model_index": 4,
+      "model_index": 0,
       "threshold": 50,
       "cut": 140.5
     },
