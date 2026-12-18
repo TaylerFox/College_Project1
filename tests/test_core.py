@@ -95,11 +95,11 @@ def tests_save_experiment_rejects_non_dict(fake_db):
         save_experiment("logreg", 123, 1)
 
 
-def tests_load_data_reads_csv_and_drops_empty_rows(tmp_path):
+def test_load_data_reads_csv_and_keeps_empty_cells(tmp_path):
     path = tmp_path / "data.csv"
     path.write_text("a,b\n1,2\n3,\n5,6\n", encoding="utf-8")
     df = load_data(str(path))
-    assert len(df) == 2
+    assert len(df) == 3  # строка с пропуском остаётся
 
 
 def tests_train_model_returns_fitted_model():

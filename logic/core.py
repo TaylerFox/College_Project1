@@ -18,9 +18,7 @@ logger = logging.getLogger(__name__)
 
 def load_data(path):
     try:
-        df = pd.read_csv(path)
-        df = df.dropna()
-        return df
+        return pd.read_csv(path)  # пропуски убирает интерфейс после выбора числовых столбцов
     except FileNotFoundError as err:
         logger.error("Файл не найден: %s", err)
         raise FileNotFoundError(f"Файл не найден: {path}\nВот детали: {err}")
