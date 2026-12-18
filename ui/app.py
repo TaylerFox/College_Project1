@@ -120,6 +120,7 @@ from database.db import (
     save_experiment,
 )
 from logic.auth import check_password, hash_password, make_join_code
+from logic.passport import load_passport, save_passport
 from logic.core import (
     check_data,
     find_best_model,
@@ -1179,6 +1180,9 @@ class NoCodeTab(QWidget):
         self.last_model = None    # последняя обученная модель
         self.last_metrics = None  # её метрики для БД
         self.last_name = None     # её имя для БД
+        self.last_params = None   # лучшие настройки - для паспорта модели (JSON)
+        self.last_target = None
+        self.last_threshold = None
         self.auto_results = []    # результаты автопоиска: все способы из MODELS
         self.table_name = ""
         self.example_key = None   # ключ встроенного примера sklearn, если таблица оттуда
@@ -1608,6 +1612,8 @@ class NoCodeTab(QWidget):
         self.last_model = best["model"]
         self.last_name = best["name"]
         self.last_metrics = best["metrics"]
+        self.last_params = best["best_params"]  # для паспорта модели
+        self.last_target, self.last_threshold = target, threshold
         self.feature_values = x_train  # по ним прогноз подставит средние значения
 
         self.last_view = (best["report"], baseline, results if auto else None)  # для смены темы
@@ -1790,7 +1796,29 @@ class NoCodeTab(QWidget):
             logger.error("Не удалось сохранить: %s", err)
             QMessageBox.critical(self, "Не удалось сохранить", str(err))
             return
-        self.show_status(f"Модель сохранена: {path}")
+        # Рядом с моделью кладём паспорт в JSON: что угадывает, на чём училась, насколько хороша
+        info = {
+            "model": MODEL_TITLES[self.last_name],
+            "model_code": self.last_name,
+            "target": self.last_target,
+            "positive_value": self.last_positive,
+            "target_cut": self.last_cut,
+            "threshold": self.last_threshold,
+            "features": list(self.feature_values.columns),
+            "train_rows": len(self.feature_values),
+            "best_params": self.last_params,
+            "metrics": self.last_metrics,
+        }
+        try:
+            passport = save_passport(path, info)
+        except (OSError, TypeError, ValueError) as err:
+            # Модель уже сохранена - без паспорта она всё равно работает
+            logger.error("Не удалось сохранить паспорт: %s", err)
+            QMessageBox.warning(self, "Паспорт не сохранён",
+                                f"Модель сохранена, но паспорт (JSON) записать не удалось:\n{err}")
+            self.show_status(f"Модель сохранена: {path}")
+            return
+        self.show_status(f"Модель сохранена: {path} · паспорт: {passport.name}")
 
     def show_code(self):
         """Собирает скрипт, который повторяет текущий запуск, и открывает его в «С кодом»."""
@@ -2143,7 +2171,21 @@ class ReadyModelsTab(QWidget):
             logger.error("Не удалось открыть: %s", err)
             QMessageBox.critical(self, "Не удалось открыть", str(err))
             return
-        self.set_model(model, None, path.split("/")[-1], {})
+        try:
+            passport = load_passport(path)  # model.joblib -> model.json рядом
+        except (OSError, ValueError) as err:
+            logger.error("Паспорт модели не прочитан: %s", err)
+            passport = None
+        if passport is None:
+            self.set_model(model, None, path.split("/")[-1], {})
+            return
+        metrics = passport.get("metrics") or {}
+        details = f"{path.split('/')[-1]} · {passport.get('model', '?')}"
+        if "accuracy" in metrics:
+            details += f" · точность на тесте {metrics['accuracy']:.0%}"
+        if passport.get("created"):
+            details += f" · обучена {passport['created']}"
+        self.set_model(model, passport.get("target"), details, {})
 
     def set_model(self, model, target, source, defaults):
         # feature_names_in_ появляется, если модель обучали на DataFrame с названиями столбцов
@@ -4014,7 +4056,7 @@ class AiWorker(QThread):
             self.failed.emit(str(err))
         except (KeyError, IndexError, TypeError):  # ответ пришёл в неожиданном формате
             self.failed.emit("Не удалось прочитать ответ сервиса.")
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001 - ошибка в фоновом потоке иначе закрывает всю программу
             logger.exception("Неожиданная ошибка при запросе к ИИ")
             self.failed.emit(f"Ошибка при запросе к ИИ: {err}")
 
