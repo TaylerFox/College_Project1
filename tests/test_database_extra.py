@@ -1,8 +1,3 @@
-"""Тесты функций database/db.py без настоящей базы: фикстура fake_db из conftest.py.
-
-Проверяем три вещи: какой SQL ушёл в базу (и с какими параметрами), что функция вернула,
-и что она сделала commit/rollback и закрыла соединение.
-"""
 import psycopg2
 import pytest
 
@@ -23,7 +18,6 @@ from database.db import (
 )
 
 
-# ----- create_tables -----
 def test_create_tables_creates_everything_and_commits(fake_db):
     conn, cur = fake_db()
     create_tables()
@@ -40,7 +34,7 @@ def test_create_tables_cabinets_before_cabinet_id_column(fake_db):
     sql = [q for q, _ in cur.queries]
     cabinets = next(i for i, q in enumerate(sql) if "CREATE TABLE IF NOT EXISTS cabinets" in q)
     column = next(i for i, q in enumerate(sql) if "ADD COLUMN IF NOT EXISTS cabinet_id" in q)
-    assert cabinets < column  # нельзя сослаться на таблицу, которой ещё нет
+    assert cabinets < column
 
 
 def test_create_tables_rolls_back_on_error(fake_db):
@@ -53,16 +47,16 @@ def test_create_tables_rolls_back_on_error(fake_db):
 
 def test_migrations_skip_already_applied(fake_db):
     from database.db import MIGRATIONS
-    _conn, cur = fake_db(one=[(len(MIGRATIONS),)])  # в базе уже последняя версия
+    _conn, cur = fake_db(one=[(len(MIGRATIONS),)])
     create_tables()
     sql = [q for q, _ in cur.queries]
-    assert len(sql) == 2  # только создать schema_version и прочитать версию
+    assert len(sql) == 2
     assert not any("CREATE TABLE IF NOT EXISTS users" in q for q in sql)
 
 
 def test_migrations_apply_only_new(fake_db):
     from database.db import MIGRATIONS
-    conn, cur = fake_db(one=[(1,)])  # в базе версия 1: нужны только 2 и 3
+    conn, cur = fake_db(one=[(1,)])
     create_tables()
     versions = [p for q, p in cur.queries if q.startswith("UPDATE schema_version")]
     assert versions == [(n,) for n in range(2, len(MIGRATIONS) + 1)]
@@ -71,12 +65,12 @@ def test_migrations_apply_only_new(fake_db):
 
 
 def test_migrations_new_database_starts_from_zero(fake_db):
-    _conn, cur = fake_db(one=[None])  # таблица версий только что создана, пустая
+    _conn, cur = fake_db(one=[None])
     create_tables()
     assert any("INSERT INTO schema_version" in q for q, _ in cur.queries)
 
 
-# ----- save_experiment -----
+
 def test_save_experiment_returns_id_and_saves_metrics(fake_db):
     conn, cur = fake_db(one=[(42,)])
     exp_id = save_experiment("Логистическая регрессия", {"accuracy": 0.9, "recall": 0.8}, 3)
@@ -90,10 +84,10 @@ def test_save_experiment_returns_id_and_saves_metrics(fake_db):
 def test_save_experiment_without_metrics(fake_db):
     _conn, cur = fake_db(one=[(1,)])
     save_experiment("knn", {}, 3)
-    assert len(cur.queries) == 1  # только сам запуск
+    assert len(cur.queries) == 1
 
 
-# ----- load_experiments: кто что видит -----
+
 def test_load_experiments_all_without_where(fake_db):
     _conn, cur = fake_db()
     load_experiments()
@@ -115,7 +109,7 @@ def test_load_experiments_admin_sees_his_cabinets(fake_db):
     load_experiments(admin_id=7)
     query, params = cur.queries[0]
     assert "cabinets WHERE owner_id = %s" in query
-    assert params == (7, 7)  # два %s: кабинеты админа и его собственные запуски
+    assert params == (7, 7)
     assert query.index("WHERE") < query.index("ORDER BY")
 
 
@@ -125,9 +119,9 @@ def test_load_experiments_keeps_author(fake_db):
     assert load_experiments()[0]["username"] == "vasya"
 
 
-# ----- delete_experiment: чужое удалять нельзя -----
+
 def test_delete_experiment_foreign_run_refused(fake_db):
-    conn, cur = fake_db(one=[None])  # проверка владельца ничего не нашла
+    conn, cur = fake_db(one=[None])
     assert delete_experiment(10, user_id=5) is False
     assert not any("DELETE" in q for q, _ in cur.queries)
     assert not conn.committed
@@ -141,14 +135,13 @@ def test_delete_experiment_own_run_deleted(fake_db):
     assert conn.committed
 
 
-# ----- has_users -----
+
 @pytest.mark.parametrize("answer", [True, False])
 def test_has_users(fake_db, answer):
     fake_db(one=[(answer,)])
     assert has_users() is answer
 
 
-# ----- create_user -----
 def test_create_user_returns_id(fake_db):
     conn, cur = fake_db(one=[(3,)])
     assert create_user("vasya", "salt$hash", "user") == 3
@@ -164,7 +157,7 @@ def test_create_user_duplicate_rolls_back(fake_db):
     assert conn.closed
 
 
-# ----- get_user -----
+
 def test_get_user_found(fake_db):
     fake_db(one=[(3, "vasya", "salt$hash", "user", False)])
     user = get_user("vasya")
@@ -177,7 +170,7 @@ def test_get_user_not_found(fake_db):
     assert get_user("nobody") is None
 
 
-# ----- кабинеты -----
+
 def test_create_cabinet_returns_id(fake_db):
     conn, cur = fake_db(one=[(1,)])
     assert create_cabinet("ИС-21", 7, "K7F2Q9") == 1
@@ -206,7 +199,7 @@ def test_get_cabinet_by_code_wrong_code(fake_db):
 def test_join_cabinet_params_order(fake_db):
     conn, cur = fake_db(rowcount=1)
     assert join_cabinet(user_id=3, cabinet_id=1) is True
-    assert cur.queries[0][1] == (1, 3)  # SET cabinet_id = 1 ... WHERE id = 3
+    assert cur.queries[0][1] == (1, 3)
     assert conn.committed
 
 
@@ -234,7 +227,6 @@ def test_list_cabinets_empty(fake_db):
     assert list_cabinets(7) == []
 
 
-# ----- пользователи -----
 def test_set_password_params_order(fake_db):
     conn, cur = fake_db(rowcount=1)
     assert set_password(3, "newsalt$newhash") is True

@@ -1,7 +1,8 @@
+import numpy as np
 from sklearn.datasets import load_digits
 from sklearn.model_selection import train_test_split
 from sklearn.neural_network import MLPClassifier
-import numpy as np
+
 
 def train_digit_model():
     digits = load_digits()

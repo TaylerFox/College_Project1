@@ -1,4 +1,3 @@
-"""Тесты входа и регистрации из ui/app.py. База подменяется простыми функциями (monkeypatch)."""
 import psycopg2
 import pytest
 
@@ -15,7 +14,6 @@ def reset_login_lock():
     ui_app.login_lock.update(fails=0, until=0.0)
 
 
-# ----- правила паролей -----
 def test_student_password_short_is_rejected():
     assert password_problem("123", "user") is not None
     assert password_problem("1234", "user") is None
@@ -34,10 +32,8 @@ def test_clean_code_removes_spaces_and_case():
     assert clean_code("  k7f2q9 ") == "K7F2Q9"
 
 
-# ----- вход -----
 @pytest.fixture
 def one_user(monkeypatch):
-    """В «базе» один пользователь teacher с паролем teach2026."""
     stored = hash_password("teach2026")
 
     def fake_get_user(login):
@@ -57,13 +53,12 @@ def test_login_same_message_for_wrong_login_and_password(one_user):
     wrong_password = ui_app.try_login("teacher", "nope", None)
     ui_app.login_lock.update(fails=0)
     wrong_login = ui_app.try_login("nobody", "nope", None)
-    assert wrong_password == wrong_login  # нельзя понять, какие логины существуют
+    assert wrong_password == wrong_login
 
 
 def test_login_locked_after_five_fails(one_user):
     for _ in range(ui_app.MAX_LOGIN_TRIES):
         ui_app.try_login("teacher", "admin123", None)
-    # Даже правильный пароль не пускает, пока идёт пауза
     result = ui_app.try_login("teacher", "teach2026", None)
     assert isinstance(result, str)
     assert "Подождите" in result
@@ -72,7 +67,7 @@ def test_login_locked_after_five_fails(one_user):
 def test_login_works_after_lock_ends(one_user):
     for _ in range(ui_app.MAX_LOGIN_TRIES):
         ui_app.try_login("teacher", "admin123", None)
-    ui_app.login_lock["until"] = 0.0  # «прошло» 30 секунд
+    ui_app.login_lock["until"] = 0.0
     assert isinstance(ui_app.try_login("teacher", "teach2026", None), dict)
 
 
@@ -85,7 +80,6 @@ def test_successful_login_resets_counter(one_user):
 # ----- регистрация с кодом кабинета -----
 @pytest.fixture
 def fake_signup(monkeypatch):
-    """Подменяет функции базы и запоминает, что было вызвано."""
     calls = {"created": [], "joined": []}
 
     def fake_create_user(login, password_hash, role):
@@ -104,7 +98,7 @@ def fake_signup(monkeypatch):
 def test_register_wrong_code_creates_nobody(fake_signup):
     result = ui_app.register("vasya", "qwer", "user", "ZZZZZZ")
     assert isinstance(result, str)
-    assert fake_signup["created"] == []  # из-за опечатки в коде лишний аккаунт не появился
+    assert fake_signup["created"] == []
 
 
 def test_register_with_code_joins_cabinet(fake_signup):

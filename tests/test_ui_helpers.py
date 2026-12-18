@@ -29,7 +29,6 @@ def test_compare_with_baseline_same():
 
 
 def test_compare_with_baseline_without_baseline():
-    # у старых запусков в БД нет baseline
     assert compare_with_baseline({"accuracy": 0.7})[0] == "—"
 
 
@@ -41,13 +40,11 @@ def test_ask_ai_requires_https(monkeypatch):
 
 
 class FakeResponse:
-    """Ненастоящий ответ сервера: отдаёт готовый JSON, как настоящий сервис ИИ."""
-
     def read(self):
         answer = {"choices": [{"message": {"content": "  Recall - доля найденных единиц.  "}}]}
         return json.dumps(answer).encode("utf-8")
 
-    def __enter__(self):  # нужно, чтобы работал with urlopen(...) as response
+    def __enter__(self):
         return self
 
     def __exit__(self, *args):
@@ -58,7 +55,7 @@ def test_ask_ai_sends_short_history_and_returns_text(monkeypatch):
     sent = {}
 
     def fake_urlopen(request, timeout):
-        sent["body"] = json.loads(request.data)  # что программа отправила бы в интернет
+        sent["body"] = json.loads(request.data)
         return FakeResponse()
 
     monkeypatch.setattr(ui_app, "AI_URL", "https://example.com/v1/chat/completions")
@@ -67,8 +64,8 @@ def test_ask_ai_sends_short_history_and_returns_text(monkeypatch):
 
     answer = ask_ai(messages, "вкладка «История»")
 
-    assert answer == "Recall - доля найденных единиц."            # пробелы обрезаны
-    assert sent["body"]["messages"][0]["role"] == "system"         # первым идут правила
-    assert len(sent["body"]["messages"]) == 1 + ui_app.AI_HISTORY  # только последние сообщения
+    assert answer == "Recall - доля найденных единиц."
+    assert sent["body"]["messages"][0]["role"] == "system"
+    assert len(sent["body"]["messages"]) == 1 + ui_app.AI_HISTORY
     assert sent["body"]["messages"][-1]["content"] == "вопрос 9"
     assert sent["body"]["max_tokens"] == ui_app.AI_MAX_TOKENS

@@ -2,18 +2,17 @@ import logging
 
 import pandas as pd
 from sklearn import metrics
-from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 from sklearn.datasets import (
+    fetch_california_housing,
     load_breast_cancer,
     load_diabetes,
     load_digits,
     load_iris,
     load_wine,
-    fetch_california_housing
 )
-
+from sklearn.model_selection import GridSearchCV, cross_val_score, train_test_split
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 logger = logging.getLogger(__name__)
 

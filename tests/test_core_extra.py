@@ -10,7 +10,6 @@ from sklearn.preprocessing import StandardScaler
 from logic.core import find_best_model, load_example, make_binary_target, predict_one
 
 
-# ----- make_binary_target -----
 def test_binary_target_two_values_second_becomes_one():
     df = pd.DataFrame({"sex": ["male", "female", "male", "female"]})
     result = make_binary_target(df, "sex")
@@ -39,7 +38,7 @@ def test_binary_target_many_values_without_choice_raises():
 def test_binary_target_rare_class_raises():
     df = pd.DataFrame({"class": ["a", "a", "a", "b"]})
     with pytest.raises(ValueError):
-        make_binary_target(df, "class", positive="b")  # класс «1» всего 1 строка
+        make_binary_target(df, "class", positive="b")
 
 
 def test_binary_target_drops_empty_target_rows():
@@ -51,13 +50,13 @@ def test_binary_target_drops_empty_target_rows():
 def test_binary_target_does_not_change_original():
     df = pd.DataFrame({"sex": ["male", "female", "male", "female"]})
     make_binary_target(df, "sex")
-    assert list(df["sex"]) == ["male", "female", "male", "female"]  # работаем с копией
+    assert list(df["sex"]) == ["male", "female", "male", "female"]
 
 
 # ----- find_best_model -----
 def test_find_best_model_sorted_by_cv_score():
     x = pd.DataFrame({"a": list(range(20))})
-    y = pd.Series([0] * 10 + [1] * 10)  # по «a» классы разделяются идеально
+    y = pd.Series([0] * 10 + [1] * 10)
     candidates = [
         ("Угадайка", make_pipeline(DummyClassifier(strategy="most_frequent")), {}),
         ("Логистическая регрессия", make_pipeline(StandardScaler(), LogisticRegression()),
@@ -67,7 +66,7 @@ def test_find_best_model_sorted_by_cv_score():
     assert [r["name"] for r in results] == ["Логистическая регрессия", "Угадайка"]
     assert results[0]["cv_score"] >= results[1]["cv_score"]
     assert set(results[0]) == {"name", "model", "best_params", "cv_score"}
-    assert hasattr(results[0]["model"], "predict")  # модель уже обучена
+    assert hasattr(results[0]["model"], "predict")
 
 
 # ----- predict_one -----

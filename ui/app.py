@@ -4014,7 +4014,7 @@ class AiWorker(QThread):
             self.failed.emit(str(err))
         except (KeyError, IndexError, TypeError):  # ответ пришёл в неожиданном формате
             self.failed.emit("Не удалось прочитать ответ сервиса.")
-        except Exception as err:  # noqa: BLE001 - ошибка в фоновом потоке иначе закрывает всю программу
+        except Exception as err:
             logger.exception("Неожиданная ошибка при запросе к ИИ")
             self.failed.emit(f"Ошибка при запросе к ИИ: {err}")
 

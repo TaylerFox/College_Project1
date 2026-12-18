@@ -10,8 +10,8 @@ class FakeCursor:
 
     def __init__(self, rows=None, error=None):
         self.rows = rows or []
-        self.error = error      # ошибка, которую выбросит execute (имитация сбоя БД)
-        self.queries = []       # сюда записываем все выполненные запросы
+        self.error = error
+        self.queries = []
         self.closed = False
 
     def execute(self, query, params=None):
@@ -56,17 +56,17 @@ def use_fake_connection(monkeypatch, cursor):
 
 
 def test_load_experiments_groups_metrics_by_experiment(monkeypatch):
-    date = "2026-12-11 12:00"  # для этой функции дата - просто значение, тип не важен
+    date = "2026-12-11 12:00"
     rows = [
         (2, "knn", date, "accuracy", 0.7, "vasya"),
         (2, "knn", date, "recall", 0.8, "vasya"),
-        (1, "logreg", date, None, None, None),  # запуск без метрик и без автора (LEFT JOIN даёт None)
+        (1, "logreg", date, None, None, None),
     ]
     conn = use_fake_connection(monkeypatch, FakeCursor(rows=rows))
 
     result = load_experiments()
 
-    assert [exp["id"] for exp in result] == [2, 1]  # порядок из запроса сохранился
+    assert [exp["id"] for exp in result] == [2, 1]
     assert result[0]["metrics"] == {"accuracy": 0.7, "recall": 0.8}
     assert result[1]["metrics"] == {}
     assert conn.closed
@@ -99,8 +99,8 @@ def test_delete_experiment_removes_metrics_first(monkeypatch):
 
     delete_experiment(5)
 
-    assert "metrics" in cursor.queries[0][0]      # сначала метрики (внешний ключ)
-    assert "experiments" in cursor.queries[1][0]  # потом сам запуск
+    assert "metrics" in cursor.queries[0][0]
+    assert "experiments" in cursor.queries[1][0]
     assert cursor.queries[0][1] == (5,)
     assert conn.committed
     assert conn.closed

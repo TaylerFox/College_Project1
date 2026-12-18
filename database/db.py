@@ -2,7 +2,6 @@ import logging
 
 import psycopg2
 
-
 from config import DB_PARAMS
 
 logger = logging.getLogger(__name__)
@@ -175,7 +174,7 @@ def delete_experiment(exp_id, user_id=None):
         if user_id is not None:
             cur.execute("SELECT 1 FROM experiments WHERE id = %s AND user_id = %s", (exp_id, user_id))
             if cur.fetchone() is None:
-                return False  # чужой запуск или его нет - ничего не удаляем
+                return False
         cur.execute("DELETE FROM metrics WHERE experiment_id = %s", (exp_id,))
         cur.execute("DELETE FROM experiments WHERE id = %s", (exp_id,))
         conn.commit()
