@@ -226,3 +226,6 @@ config.py
 .venv/
 ml_studio.log
 *.dump
+backups/
+session.json
+ml_studio_journal_*.csv

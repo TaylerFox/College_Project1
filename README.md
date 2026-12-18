@@ -107,12 +107,45 @@
 хранится номер последней применённой миграции; при запуске применяются только новые,
 все в одной транзакции. Данные при обновлении схемы сохраняются.
 
-**Резервная копия** (путь к PostgreSQL подставьте свой):
+### Резервные копии
+
+**Автоматически, раз в день.** Скрипт `backup.bat` делает копию базы командой `pg_dump`
+в папку `backups/` с датой в имени (`backup_2026-12-18.dump`) и удаляет копии старше 7 дней.
+Его запускает Планировщик заданий Windows (задача `ML Studio backup`, ежедневно в 18:00;
+если компьютер был выключен — при следующем включении).
+
+Пароль в скрипте не хранится: `pg_dump` берёт его из `%APPDATA%\postgresql\pgpass.conf`,
+одна строка вида `localhost:5432:project_db:postgres:ПАРОЛЬ`. Файл должен быть без BOM,
+проще всего записать его так:
 ```
-& "C:\Program Files\PostgreSQL\18\bin\pg_dump.exe" -U postgres -h localhost -F c -f backup.dump project_db
-& "C:\Program Files\PostgreSQL\18\bin\pg_restore.exe" -U postgres -h localhost -d project_db --clean backup.dump
+Set-Content -Path $env:APPDATA\postgresql\pgpass.conf -Value "localhost:5432:project_db:postgres:ПАРОЛЬ" -Encoding ascii -NoNewline
 ```
-Файлы `*.dump` содержат хеши паролей и в git не попадают.
+
+**Вручную:** запустить `backup.bat` или (путь к PostgreSQL подставьте свой):
+```
+& "C:\Program Files\PostgreSQL\18\bin\pg_dump.exe" -U postgres -h localhost -F c -f backups\backup_вручную.dump project_db
+```
+
+### Восстановление из копии
+
+1. Закройте ML Studio, чтобы программа не держала соединение с базой.
+2. Выберите копию в папке `backups/` (в имени — дата).
+3. Восстановите её в PowerShell из папки проекта:
+```
+& "C:\Program Files\PostgreSQL\18\bin\pg_restore.exe" -U postgres -h localhost -d project_db --clean --if-exists backups\backup_2026-12-18.dump
+```
+   `--clean --if-exists` сначала удаляет текущие таблицы, потом создаёт их из копии.
+   Всё, что было в базе после даты копии, пропадёт.
+4. Запустите ML Studio и проверьте вход и «Историю».
+
+**Если базы нет совсем** (новый компьютер или база удалена) — сначала создайте пустую,
+потом восстановите в неё:
+```
+& "C:\Program Files\PostgreSQL\18\bin\createdb.exe" -U postgres -h localhost project_db
+& "C:\Program Files\PostgreSQL\18\bin\pg_restore.exe" -U postgres -h localhost -d project_db backups\backup_2026-12-18.dump
+```
+
+Файлы `*.dump` содержат хеши паролей и в git не попадают (`backups/` и `*.dump` в `.gitignore`).
 
 ## Запуск
 

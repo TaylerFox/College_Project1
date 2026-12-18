@@ -4,13 +4,14 @@
     "admin": {
       "table": {
         "kind": "example",
-        "key": "iris",
-        "name": "Ирисы"
+        "key": "diabetes",
+        "name": "Диабет"
       },
       "target": "target",
-      "model_index": 1,
+      "model_index": 4,
       "threshold": 50,
-      "positive": "0  (50 строк)"
-    }
+      "cut": 140.5
+    },
+    "Vladimir putin": {}
   }
 }
