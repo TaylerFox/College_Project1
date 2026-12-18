@@ -51,6 +51,31 @@ def test_create_tables_rolls_back_on_error(fake_db):
     assert not conn.committed
 
 
+def test_migrations_skip_already_applied(fake_db):
+    from database.db import MIGRATIONS
+    _conn, cur = fake_db(one=[(len(MIGRATIONS),)])  # в базе уже последняя версия
+    create_tables()
+    sql = [q for q, _ in cur.queries]
+    assert len(sql) == 2  # только создать schema_version и прочитать версию
+    assert not any("CREATE TABLE IF NOT EXISTS users" in q for q in sql)
+
+
+def test_migrations_apply_only_new(fake_db):
+    from database.db import MIGRATIONS
+    conn, cur = fake_db(one=[(1,)])  # в базе версия 1: нужны только 2 и 3
+    create_tables()
+    versions = [p for q, p in cur.queries if q.startswith("UPDATE schema_version")]
+    assert versions == [(n,) for n in range(2, len(MIGRATIONS) + 1)]
+    assert not any("CREATE TABLE IF NOT EXISTS users" in q for q, _ in cur.queries)
+    assert conn.committed
+
+
+def test_migrations_new_database_starts_from_zero(fake_db):
+    _conn, cur = fake_db(one=[None])  # таблица версий только что создана, пустая
+    create_tables()
+    assert any("INSERT INTO schema_version" in q for q, _ in cur.queries)
+
+
 # ----- save_experiment -----
 def test_save_experiment_returns_id_and_saves_metrics(fake_db):
     conn, cur = fake_db(one=[(42,)])

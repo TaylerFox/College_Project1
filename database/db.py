@@ -20,42 +20,67 @@ def get_connection():
         raise psycopg2.Error(f"возникла проблема с базой данных: {err}")
 
 
-def create_tables():
-    conn = get_connection()
-    cur = conn.cursor()
-    try:
-        cur.execute("""CREATE TABLE IF NOT EXISTS users (
+MIGRATIONS = [
+    [
+        """CREATE TABLE IF NOT EXISTS users (
                     id SERIAL PRIMARY KEY,
                     username TEXT UNIQUE NOT NULL,
                     password_hash TEXT NOT NULL,
                     role TEXT NOT NULL CHECK (role IN ('user', 'admin')),
                     can_run_code BOOLEAN DEFAULT FALSE
-                )""")
-        cur.execute("""CREATE TABLE IF NOT EXISTS experiments (
+                    )""",
+        """CREATE TABLE IF NOT EXISTS experiments (
             id SERIAL PRIMARY KEY,
             model_name TEXT,
             created_at TIMESTAMP DEFAULT NOW()
-        )""")
-        cur.execute("""CREATE TABLE IF NOT EXISTS metrics (
+        )""",
+        """CREATE TABLE IF NOT EXISTS metrics (
             id SERIAL PRIMARY KEY,
             experiment_id INTEGER REFERENCES experiments(id),
             metric_name TEXT,
             value REAL
-        )""")
-        cur.execute("ALTER TABLE experiments ADD COLUMN IF NOT EXISTS user_id "
-                    "INTEGER REFERENCES users(id) ON DELETE SET NULL")
-        cur.execute("""CREATE TABLE IF NOT EXISTS cabinets (
+        )""",
+    ],
+
+    [
+        "ALTER TABLE experiments ADD COLUMN IF NOT EXISTS user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    ],
+
+    [
+        """CREATE TABLE IF NOT EXISTS cabinets (
             id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
             owner_id INTEGER REFERENCES users(id),
             join_code TEXT UNIQUE NOT NULL
-        )""")
-        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cabinet_id "
-                    "INTEGER REFERENCES cabinets(id) ON DELETE SET NULL")
+        )""",
+        "ALTER TABLE users ADD COLUMN IF NOT EXISTS cabinet_id "
+                    "INTEGER REFERENCES cabinets(id) ON DELETE SET NULL",
+    ],
+]
+
+def create_tables():
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)")
+        cur.execute("SELECT version FROM schema_version")
+        row = cur.fetchone()
+        if row is None:
+            cur.execute("INSERT INTO schema_version (version) VALUES (0)")
+            current = 0
+        else:
+            current = row[0]
+        for number, statements in enumerate(MIGRATIONS, start=1):
+            if number <= current:
+                continue
+            for sql in statements:
+                cur.execute(sql)
+            cur.execute("UPDATE schema_version SET version = %s", (number,))
+            logger.info("Применена миграция %s", number)
         conn.commit()
     except psycopg2.Error as err:
         conn.rollback()
-        logger.error("Не удалось создать таблицы: %s", err)
+        logger.error("Не удалось применить миграции: %s", err.diag.message_primary)
         raise
     finally:
         cur.close()
